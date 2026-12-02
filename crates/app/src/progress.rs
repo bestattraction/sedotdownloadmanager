@@ -336,6 +336,9 @@ pub struct Progress {
     pub limit: Option<crate::model::Limit>,
     /// Last known torrent details, cached so tabs remain accessible when paused/stopped.
     pub last_torrent_details: Option<crate::torrents::Details>,
+    last_torrent_details_at: Option<(std::time::Instant, Status)>,
+    torrent_details_gen: u64,
+    cached_file_rows: Option<(u64, Vec<Vec<String>>, Vec<bool>)>,
     /// When a torrent last had peers connected or received wire traffic (prevents rapid status flickering).
     pub(crate) torrent_active_at: Option<std::time::Instant>,
     /// Options on completion, used when "Show download complete dialog" is off.
@@ -422,6 +425,9 @@ impl Progress {
             main_shown: true,
             limit: None,
             last_torrent_details: None,
+            last_torrent_details_at: None,
+            torrent_details_gen: 0,
+            cached_file_rows: None,
             torrent_active_at: None,
             hang_up: false,
             exit: false,
@@ -1775,53 +1781,65 @@ impl Progress {
     /// A torrent's details: a tab strip where the connections caption is, the piece map in
     /// the segment bar, and the tab's table below.
     fn torrent_details(&mut self, ui: &mut Ui, p: &egui::Painter, o: Pos2, item: &Item) {
-        let mut d = match &item.live {
-            Some(crate::model::Live {
-                dl: crate::model::Job::Torrent(run),
-                ..
-            }) => Some(run.details()),
-            // Finished and still shared (no Run): the session has it all the same, so the
-            // tabs stay, the General tab's share ratio included.
-            _ => self
-                .host
-                .as_ref()
-                .and_then(|h| h.get())
-                .zip(item.torrent.as_ref())
-                .and_then(|(t, spec)| crate::torrents::details_of(&t, &spec.hash)),
+        let now = std::time::Instant::now();
+        let interval = if matches!(item.status, Status::Downloading | Status::Queued) {
+            std::time::Duration::from_millis(200)
+        } else {
+            std::time::Duration::from_secs(1)
         };
-        if let Some(details) = d.as_ref() {
-            self.last_torrent_details = Some(details.clone());
-        } else if self.last_torrent_details.is_some() {
-            d = self.last_torrent_details.clone();
-        } else if let Some(spec) = item.torrent.as_ref()
-            && let Some(file) = crate::torrents::torrent_file(&spec.hash)
-            && let Ok(bytes) = std::fs::read(&file)
-            && let Ok((entries, piece_length, total_pieces, trackers)) =
-                mdm_torrent::details_from_bytes(&bytes)
-        {
-            let files: Vec<(usize, mdm_torrent::FileEntry, bool, u64)> = entries
-                .into_iter()
-                .enumerate()
-                .filter(|(_, f)| !f.padding)
-                .map(|(idx, f)| {
-                    let on = spec
-                        .files
-                        .as_ref()
-                        .is_none_or(|chosen| chosen.contains(&idx));
-                    (idx, f, on, 0)
-                })
-                .collect();
-            let pieces = vec![false; total_pieces];
-            let constructed = crate::torrents::Details {
-                files,
-                piece_length,
-                peers: Vec::new(),
-                trackers,
-                pieces,
-                stats: None,
+        let needs_refresh = self.last_torrent_details.is_none()
+            || self.last_torrent_details_at.is_none_or(|(at, st)| {
+                st != item.status || now.saturating_duration_since(at) >= interval
+            });
+        if needs_refresh {
+            let fresh = match &item.live {
+                Some(crate::model::Live {
+                    dl: crate::model::Job::Torrent(run),
+                    ..
+                }) => run.details(),
+                // Finished and still shared (no Run): the session has it all the same, so the
+                // tabs stay, the General tab's share ratio included.
+                _ => self
+                    .host
+                    .as_ref()
+                    .and_then(|h| h.get())
+                    .zip(item.torrent.as_ref())
+                    .and_then(|(t, spec)| crate::torrents::details_of(&t, &spec.hash)),
             };
-            self.last_torrent_details = Some(constructed.clone());
-            d = Some(constructed);
+            if let Some(details) = fresh {
+                self.last_torrent_details = Some(details);
+                self.torrent_details_gen = self.torrent_details_gen.wrapping_add(1);
+            } else if self.last_torrent_details.is_none()
+                && let Some(spec) = item.torrent.as_ref()
+                && let Some(file) = crate::torrents::torrent_file(&spec.hash)
+                && let Ok(bytes) = std::fs::read(&file)
+                && let Ok((entries, piece_length, total_pieces, trackers)) =
+                    mdm_torrent::details_from_bytes(&bytes)
+            {
+                let files: Vec<(usize, mdm_torrent::FileEntry, bool, u64)> = entries
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.padding)
+                    .map(|(idx, f)| {
+                        let on = spec
+                            .files
+                            .as_ref()
+                            .is_none_or(|chosen| chosen.contains(&idx));
+                        (idx, f, on, 0)
+                    })
+                    .collect();
+                let pieces = vec![false; total_pieces];
+                self.last_torrent_details = Some(crate::torrents::Details {
+                    files,
+                    piece_length,
+                    peers: Vec::new(),
+                    trackers,
+                    pieces,
+                    stats: None,
+                });
+                self.torrent_details_gen = self.torrent_details_gen.wrapping_add(1);
+            }
+            self.last_torrent_details_at = Some((now, item.status));
         }
         let tabs = [
             // i18n: tab title: the torrent's files
@@ -1853,9 +1871,13 @@ impl Progress {
         {
             self.ttab = tabs[i].0;
         }
-        let pieces = d.as_ref().map(|d| d.pieces.as_slice()).unwrap_or(&[]);
+        let pieces = self
+            .last_torrent_details
+            .as_ref()
+            .map(|d| d.pieces.as_slice())
+            .unwrap_or(&[]);
         piece_bar(p, o, pieces);
-        let Some(d) = &d else {
+        let Some(d) = self.last_torrent_details.as_ref() else {
             table(ui, p, o, "t-none", &[(25.0, "")], &[], &[], false, None);
             text(
                 p,
@@ -1868,23 +1890,31 @@ impl Progress {
         };
         match self.ttab {
             TTab::Files => {
-                let rows: Vec<Vec<String>> = d
-                    .files
-                    .iter()
-                    .map(|(_, f, on, done)| {
-                        let pct = if !on {
-                            // i18n: a torrent file the user chose not to download
-                            crate::i18n::t("Skipped").to_owned()
-                        } else if f.size == 0 {
-                            crate::i18n::percent(1.0, 0)
-                        } else {
-                            crate::i18n::percent(*done as f64 / f.size as f64, 1)
-                        };
-                        vec![f.path.display().to_string(), model::size(f.size), pct]
-                    })
-                    .collect();
-                let ticks: Vec<bool> = d.files.iter().map(|f| f.2).collect();
-                let clicked = files_table(ui, p, o, "t-files", &rows, &ticks, 6);
+                if self
+                    .cached_file_rows
+                    .as_ref()
+                    .is_none_or(|(rev, _, _)| *rev != self.torrent_details_gen)
+                {
+                    let rows: Vec<Vec<String>> = d
+                        .files
+                        .iter()
+                        .map(|(_, f, on, done)| {
+                            let pct = if !on {
+                                // i18n: a torrent file the user chose not to download
+                                crate::i18n::t("Skipped").to_owned()
+                            } else if f.size == 0 {
+                                crate::i18n::percent(1.0, 0)
+                            } else {
+                                crate::i18n::percent(*done as f64 / f.size as f64, 1)
+                            };
+                            vec![f.path.display().to_string(), model::size(f.size), pct]
+                        })
+                        .collect();
+                    let ticks: Vec<bool> = d.files.iter().map(|f| f.2).collect();
+                    self.cached_file_rows = Some((self.torrent_details_gen, rows, ticks));
+                }
+                let (_, rows, ticks) = self.cached_file_rows.as_ref().unwrap();
+                let clicked = files_table(ui, p, o, "t-files", rows, ticks, 6);
                 // A box ticked or unticked (#39): the torrent downloads those files from now
                 // on; the last one ticked can't be unticked (a torrent of nothing).
                 if let Some(row) = clicked {
@@ -1897,6 +1927,7 @@ impl Progress {
                             all: on.iter().all(|b| *b),
                             size: chosen.map(|(f, _)| f.1.size).sum(),
                         });
+                        self.last_torrent_details_at = None;
                     }
                 }
             }

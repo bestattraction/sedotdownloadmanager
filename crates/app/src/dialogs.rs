@@ -25,13 +25,33 @@ const MAIN_RECT_PX: &str = "mdm-main-rect-px";
 /// zoom it is measured at (not in the frame the interface size changes: its rect is still
 /// measured at the old one then, scale::settled); and in screen pixels, which mean the same on
 /// every screen whatever its scale (#1311).
+fn is_valid_main_rect(rc: egui::Rect, minimized: bool) -> bool {
+    !minimized && rc.is_positive() && rc.min.x > -16000.0 && rc.min.y > -16000.0
+}
+
 pub fn publish_main_rect(ctx: &egui::Context) {
-    if let Some(rc) = ctx.input(|i| i.viewport().outer_rect) {
+    let (rc, minimized, hidden) = ctx.input(|i| {
+        let vp = i.viewport();
+        (
+            vp.outer_rect,
+            vp.minimized == Some(true),
+            vp.visible() == Some(false),
+        )
+    });
+    if !hidden
+        && let Some(rc) = rc
+        && is_valid_main_rect(rc, minimized)
+    {
         let zoom = ctx.zoom_factor();
         let px = rc * ctx.pixels_per_point();
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::unique(MAIN_RECT), (rc, zoom));
             d.insert_temp(egui::Id::unique(MAIN_RECT_PX), px);
+        });
+    } else if hidden || minimized {
+        ctx.data_mut(|d| {
+            d.remove::<(egui::Rect, f32)>(egui::Id::unique(MAIN_RECT));
+            d.remove::<egui::Rect>(egui::Id::unique(MAIN_RECT_PX));
         });
     }
 }
@@ -72,11 +92,16 @@ pub fn place(ctx: &egui::Context, key: egui::Id, client: [f32; 2]) -> Option<Pos
     if let Some(px) = main_rect_px(ctx) {
         ctx.data_mut(|d| d.insert_temp(key.with("main-px"), px));
     }
-    let main = main_rect(ctx)?;
+    let area_and_center = main_rect(ctx)
+        .map(|main| (main.center(), crate::scale::work_area(ctx, main.center())))
+        .or_else(|| {
+            crate::scale::work_area(ctx, Pos2::ZERO).map(|area| (area.center(), Some(area)))
+        });
+    let (center, area) = area_and_center?;
     // A fixed-frame dialog's outer size is client + (6, 29) (spec "Conventions").
     let outer = vec2(client[0] + 6.0, client[1] + 29.0);
-    let mut p = (main.center() - outer / 2.0).round();
-    if let Some(area) = crate::scale::work_area(ctx, main.center()) {
+    let mut p = (center - outer / 2.0).round();
+    if let Some(area) = area {
         let whole = vec2(client[0], client[1]) + crate::scale::frame(ctx);
         p = crate::scale::keep_inside(p, whole, area).round();
     }
@@ -148,7 +173,14 @@ fn keep_placed(ctx: &egui::Context, key: egui::Id, title: &str, shown: bool) {
         })
         .collect();
     let main = ctx.data(|d| d.get_temp::<egui::Rect>(key.with("main-px")));
-    let want = main.map_or(at.min, |m| crate::scale::centred_on(m, at.size(), &screens));
+    let want = main.map_or_else(
+        || {
+            screens
+                .first()
+                .map_or(at.min, |s| (s.work.center() - at.size() / 2.0).round())
+        },
+        |m| crate::scale::centred_on(m, at.size(), &screens),
+    );
     let want =
         crate::scale::onto_screens(egui::Rect::from_min_size(want, at.size()), main, &screens)
             .unwrap_or(want);
@@ -505,8 +537,10 @@ fn dialog_activates_on_open(kind: Kind) -> bool {
 /// be owned by the main window in Win32 so that Windows DWM does not pull the main app to the front
 /// behind them, nor hide them when the main window is minimized, and returns focus to the browser on close.
 pub(crate) fn is_autonomous_dialog(id: &str) -> bool {
-    matches!(id, "file-info" | "video" | "duplicate" | "add-torrent")
-        || id.starts_with("complete-")
+    matches!(
+        id,
+        "file-info" | "video" | "duplicate" | "add-torrent" | "grabber"
+    ) || id.starts_with("complete-")
         || id.starts_with("group-done-")
 }
 
@@ -5190,5 +5224,17 @@ mod tests {
         }));
         assert!(!dialog_activates_on_open(Kind::Notice { on_top: true }));
         assert!(!dialog_activates_on_open(Kind::Notice { on_top: false }));
+    }
+
+    #[test]
+    fn minimized_main_rect_is_rejected() {
+        let valid = egui::Rect::from_min_size(egui::pos2(200.0, 120.0), egui::vec2(820.0, 520.0));
+        assert!(is_valid_main_rect(valid, false));
+        assert!(!is_valid_main_rect(valid, true));
+        let offscreen =
+            egui::Rect::from_min_size(egui::pos2(-32000.0, -32000.0), egui::vec2(160.0, 28.0));
+        assert!(!is_valid_main_rect(offscreen, false));
+        let empty = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(0.0, 0.0));
+        assert!(!is_valid_main_rect(empty, false));
     }
 }

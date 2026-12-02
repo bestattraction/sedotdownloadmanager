@@ -10558,6 +10558,19 @@ impl App {
         let settled = zoom == self.zoom;
         if settled && !self.fitted && ctx.input(|i| i.viewport().outer_rect).is_some() {
             self.fitted = true;
+            if self.settings.window.is_none()
+                && !crate::offscreen()
+                && self.maximized != Some(true)
+                && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
+                && let Some(area) = crate::scale::work_area(ctx, outer.center())
+            {
+                let p = crate::scale::keep_inside(
+                    (area.center() - outer.size() / 2.0).round(),
+                    outer.size(),
+                    area,
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
+            }
             crate::scale::fit_window(ctx, MIN, None);
         }
         // Saved whatever changed it, and kept when Options, opened before, hands back its copy
@@ -10943,6 +10956,19 @@ impl App {
         // Start runs the main queue (its files at once, as Options → Queue sets).
         if start && !added.is_empty() {
             self.start_queue(0);
+            if added.len() <= 4 {
+                for id in &added {
+                    if self.item(*id).is_some_and(|i| i.live.is_some()) {
+                        self.show_progress_window(*id);
+                    }
+                }
+            } else if let Some(id) = added
+                .iter()
+                .copied()
+                .find(|id| self.item(*id).is_some_and(|i| i.live.is_some()))
+            {
+                self.show_progress_window(id);
+            }
         }
     }
 
@@ -12500,6 +12526,7 @@ impl App {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = opens;
+        crate::torrents::refresh_public_trackers_if_stale(&self.rt);
         if handled {
             ctx.request_ui_pass(egui::ViewportId::ROOT);
         }

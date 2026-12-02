@@ -546,6 +546,13 @@ fn app() -> eframe::Result {
     );
     if let Some([x, y, ..]) = saved {
         viewport = viewport.with_position([x as f32, y as f32]);
+    } else if !offscreen() && !loaded.settings.window_maximized {
+        #[cfg(windows)]
+        if let Some((_, work)) = win32::screens().into_iter().next() {
+            let x = (work[0] as f32 + work[2] as f32 - size[0]) * 0.5;
+            let y = (work[1] as f32 + work[3] as f32 - size[1]) * 0.5;
+            viewport = viewport.with_position([x.max(work[0] as f32), y.max(work[1] as f32)]);
+        }
     }
     if offscreen() {
         viewport = viewport.with_position(offscreen_at());

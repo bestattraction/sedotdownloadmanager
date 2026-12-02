@@ -1856,6 +1856,10 @@ pub struct TrackersDialog {
     pub default_list: String,
     pub count: usize,
     pub custom_text: String,
+    pub last_updated: Option<String>,
+    updating: bool,
+    update_status: Option<(bool, String)>,
+    update_slot: std::sync::Arc<std::sync::Mutex<Option<Result<usize, String>>>>,
 }
 
 impl TrackersDialog {
@@ -1868,15 +1872,34 @@ impl TrackersDialog {
             default_list,
             count,
             custom_text: custom,
+            last_updated: crate::torrents::trackers_last_updated(),
+            updating: false,
+            update_status: None,
+            update_slot: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<bool> {
+        if let Some(res) = self.update_slot.lock().unwrap().take() {
+            self.updating = false;
+            match res {
+                Ok(n) => {
+                    let defaults = crate::torrents::current_public_trackers();
+                    self.count = defaults.len();
+                    self.default_list = defaults.join("\n");
+                    self.last_updated = crate::torrents::trackers_last_updated();
+                    self.update_status = Some((false, format!("Updated ({n} trackers)")));
+                }
+                Err(e) => {
+                    self.update_status = Some((true, e));
+                }
+            }
+        }
         window(
             ctx,
             "trackers-manage",
             "Torrent Trackers",
-            [480.0, 420.0],
+            [480.0, 430.0],
             false,
             winui::BG(),
             |ui, o| {
@@ -1886,14 +1909,24 @@ impl TrackersDialog {
                     self.count
                 );
                 text(&p, o.x + 14.0, o.y + 24.0, &hdr1, winui::TEXT());
-                let def_rect = r(o, 14.0, 32.0, 452.0, 130.0);
+                let def_rect = r(o, 14.0, 32.0, 452.0, 126.0);
                 let mut dummy = self.default_list.clone();
                 winui::multiline_light(ui, def_rect, &mut dummy, "def-trackers-box", false);
 
+                let updated_text = match &self.last_updated {
+                    Some(ts) => format!("Last updated: {ts}"),
+                    None => "Last updated: Built-in defaults".to_owned(),
+                };
+                text(&p, o.x + 14.0, o.y + 174.0, &updated_text, winui::MUTED());
+                if let Some((err, msg)) = &self.update_status {
+                    let color = if *err { winui::ERROR() } else { winui::TEXT() };
+                    text(&p, o.x + 230.0, o.y + 174.0, msg, color);
+                }
+
                 let hdr2 =
                     crate::i18n::t("Custom Trackers (appended to new torrents, one per line):");
-                text(&p, o.x + 14.0, o.y + 184.0, hdr2, winui::TEXT());
-                let custom_rect = r(o, 14.0, 192.0, 452.0, 160.0);
+                text(&p, o.x + 14.0, o.y + 196.0, hdr2, winui::TEXT());
+                let custom_rect = r(o, 14.0, 204.0, 452.0, 154.0);
                 winui::multiline_light(
                     ui,
                     custom_rect,
@@ -1902,9 +1935,41 @@ impl TrackersDialog {
                     true,
                 );
 
+                let update_label = if self.updating {
+                    "Updating..."
+                } else {
+                    "Update Now"
+                };
+                if winui::button(
+                    ui,
+                    r(o, 14.0, 390.0, 105.0, 21.0),
+                    update_label,
+                    ButtonKind::Normal,
+                    self.updating,
+                    None,
+                )
+                .clicked()
+                {
+                    self.updating = true;
+                    self.update_status = None;
+                    let slot = self.update_slot.clone();
+                    let wake = ctx.clone();
+                    crate::launch::spawn("update trackers", move || {
+                        let res = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| e.to_string())
+                            .and_then(|rt| {
+                                rt.block_on(crate::torrents::update_public_trackers_now())
+                            });
+                        *slot.lock().unwrap() = Some(res);
+                        wake.request_repaint();
+                    });
+                }
+
                 let ok = winui::button(
                     ui,
-                    r(o, 308.0, 380.0, 77.0, 21.0),
+                    r(o, 308.0, 390.0, 77.0, 21.0),
                     "OK",
                     ButtonKind::Default,
                     false,
@@ -1913,7 +1978,7 @@ impl TrackersDialog {
                 .clicked();
                 let cancel = winui::button(
                     ui,
-                    r(o, 391.0, 380.0, 77.0, 21.0),
+                    r(o, 391.0, 390.0, 77.0, 21.0),
                     "Cancel",
                     ButtonKind::Normal,
                     false,

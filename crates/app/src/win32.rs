@@ -865,6 +865,8 @@ pub fn thin_frame_on(
     // during the calls.
     unsafe {
         caption_less(hwnd, kind);
+        // Progress windows have no owner and must keep WS_EX_APPWINDOW so Alt+Tab returns to them.
+        set_window_owner(hwnd as isize, None);
         let menu = GetSystemMenu(hwnd, 0);
         if !menu.is_null() {
             DeleteMenu(menu, SC_HIDE_TO_TRAY as u32, MF_BYCOMMAND);

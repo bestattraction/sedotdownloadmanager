@@ -356,8 +356,66 @@ pub fn fetch_custom_tracker_urls_if_any(rt: &tokio::runtime::Handle) {
     });
 }
 
+/// Last modification time of the cached public trackers list, formatted in local time.
+pub fn trackers_last_updated() -> Option<String> {
+    let path = trackers_cache_file()?;
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let dt: chrono::DateTime<chrono::Local> = mtime.into();
+    Some(dt.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// Fetch and save the latest public trackers immediately. Returns the count of trackers saved.
+pub async fn update_public_trackers_now() -> Result<usize, String> {
+    let path = trackers_cache_file().ok_or_else(|| "Torrents folder unavailable".to_owned())?;
+    let xiu2 = fetch_trackers_text(LIVE_TRACKERS_XIU2_URL, LIVE_TRACKERS_XIU2_FALLBACK).await;
+    let ngosang =
+        fetch_trackers_text(LIVE_TRACKERS_NGOSANG_URL, LIVE_TRACKERS_NGOSANG_FALLBACK).await;
+
+    let mut combined = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut append_content = |text: String| {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') && seen.insert(trimmed.to_owned())
+            {
+                combined.push(trimmed.to_owned());
+            }
+        }
+    };
+    if let Some(t) = xiu2 {
+        append_content(t);
+    }
+    if let Some(t) = ngosang {
+        append_content(t);
+    }
+    if combined.is_empty() {
+        return Err("Failed to fetch public trackers from GitHub/mirrors".to_owned());
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let content = combined.join("\n");
+    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    Ok(combined.len())
+}
+
 /// Check if cached trackers need refresh (older than 24 hours / 1 day or missing), and fetch in background.
+/// Safe to call from `App::tick`; throttled to check disk metadata at most once per hour.
 pub fn refresh_public_trackers_if_stale(rt: &tokio::runtime::Handle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LAST_CHECK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+
+    let now = std::time::Instant::now();
+    {
+        let mut last = LAST_CHECK.lock().unwrap();
+        if last.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_secs(3600))
+        {
+            return;
+        }
+        *last = Some(now);
+    }
+
     fetch_custom_tracker_urls_if_any(rt);
     let Some(path) = trackers_cache_file() else {
         return;
@@ -367,7 +425,7 @@ pub fn refresh_public_trackers_if_stale(rt: &tokio::runtime::Handle) {
             if let Ok(mtime) = meta.modified() {
                 mtime
                     .elapsed()
-                    .map(|d| d.as_secs() > 86400) // 24 hours daily update
+                    .map(|d| d.as_secs() >= 86400) // 24 hours daily update
                     .unwrap_or(true)
             } else {
                 true
@@ -375,43 +433,16 @@ pub fn refresh_public_trackers_if_stale(rt: &tokio::runtime::Handle) {
         }
         Err(_) => true,
     };
-    if is_stale {
+    if is_stale && !REFRESHING.swap(true, Ordering::AcqRel) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                REFRESHING.store(false, Ordering::Release);
+            }
+        }
         rt.spawn(async move {
-            let xiu2 =
-                fetch_trackers_text(LIVE_TRACKERS_XIU2_URL, LIVE_TRACKERS_XIU2_FALLBACK).await;
-            let ngosang =
-                fetch_trackers_text(LIVE_TRACKERS_NGOSANG_URL, LIVE_TRACKERS_NGOSANG_FALLBACK)
-                    .await;
-
-            let mut combined = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-
-            let mut append_content = |text: String| {
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty()
-                        && !trimmed.starts_with('#')
-                        && seen.insert(trimmed.to_owned())
-                    {
-                        combined.push(trimmed.to_owned());
-                    }
-                }
-            };
-
-            if let Some(t) = xiu2 {
-                append_content(t);
-            }
-            if let Some(t) = ngosang {
-                append_content(t);
-            }
-
-            if !combined.is_empty() {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let content = combined.join("\n");
-                let _ = std::fs::write(&path, content);
-            }
+            let _reset = Reset;
+            let _ = update_public_trackers_now().await;
         });
     }
 }
@@ -1487,17 +1518,8 @@ impl Run {
         t.seen(&self.hash).map(|s| s.fetched)
     }
 
-    pub fn details(&self) -> Details {
-        self.session()
-            .and_then(|t| details_of(&t, &self.hash))
-            .unwrap_or(Details {
-                files: Vec::new(),
-                piece_length: 0,
-                peers: Vec::new(),
-                trackers: Vec::new(),
-                pieces: Vec::new(),
-                stats: None,
-            })
+    pub fn details(&self) -> Option<Details> {
+        self.session().and_then(|t| details_of(&t, &self.hash))
     }
 }
 

@@ -5,6 +5,22 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.6.18] - 2026-12-02
+
+### Added
+- **Torrent Trackers Status & Manual Update**:
+  - Added a "Last updated" timestamp and an **Update Now** button to the Torrent Trackers dialog.
+  - Added periodic hourly staleness checks in `App::tick` so public trackers auto-update daily even when SDM stays running in the tray.
+
+### Fixed
+- **Torrent Progress & Time Left**:
+  - Fixed torrent `downloaded` byte tracking so partial file selection (`only_files`) or checking no longer latches `downloaded >= size` with `Time left: 0 sec`.
+  - Cached and throttled `torrent_details` and `Files` tab rows in the progress window to reduce UI thread allocations on large torrents.
+- **Window Placement, Alt+Tab & Link Grabber**:
+  - Centered the main window on first launch and centered dialogs on the monitor work area when the main window is minimized or hidden to tray.
+  - Opened the download progress window when starting downloads from Link Grabber ("Download all links with SDM") and decoupled `"grabber"` from main window ownership.
+  - Kept progress windows unowned with `WS_EX_APPWINDOW` so **Alt+Tab** reliably switches back to them.
+
 ## [0.6.17] - 2026-11-25
 
 ### Added

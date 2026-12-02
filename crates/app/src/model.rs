@@ -1121,6 +1121,20 @@ fn size_after(
     }
 }
 
+/// For torrents, librqbit's snapshot is authoritative once metadata/size is known: checking
+/// progress or changing selected files (`only_files`) can lower `done` below a previous peak.
+fn downloaded_after(is_torrent: bool, server_size: Option<u64>, current: u64, snapshot: u64) -> u64 {
+    if is_torrent {
+        if server_size.is_some() {
+            snapshot
+        } else {
+            current
+        }
+    } else {
+        current.max(snapshot)
+    }
+}
+
 impl Item {
     /// Add an app-side event (added, started, stopped …) to the log.
     pub fn note(&mut self, text: impl Into<String>) {
@@ -1272,7 +1286,8 @@ impl Item {
             live.addressed = true;
             self.file_url = Some(s.url.clone());
         }
-        self.downloaded = self.downloaded.max(s.downloaded);
+        self.downloaded =
+            downloaded_after(self.torrent.is_some(), s.size, self.downloaded, s.downloaded);
         self.size = size_after(s.state, s.size, self.downloaded, self.size);
         self.resumable = s.resumable.or(self.resumable);
         if let Some(f) = &s.file {
@@ -2756,6 +2771,32 @@ mod limit_tests {
         assert_eq!(
             limiter_hint(Some(10 * KB), Some(500 * KB)).as_deref(),
             Some("Speed Limiter: 10 KB/sec per download, 500 KB/sec for all")
+        );
+    }
+
+    #[test]
+    fn torrent_downloaded_follows_snapshot_when_size_is_known() {
+        use super::downloaded_after;
+
+        // Torrent: after checking or narrowing `only_files`, snapshot `done` can be smaller
+        // than the previously latched value; once `server_size` is known, follow `snapshot`.
+        assert_eq!(
+            downloaded_after(true, Some(49_359_656_146), 76_963_419_346, 62_914_560),
+            62_914_560
+        );
+        // While starting/probing (`server_size` is None), keep the last known `downloaded`.
+        assert_eq!(
+            downloaded_after(true, None, 62_914_560, 0),
+            62_914_560
+        );
+        // Non-torrent downloads keep the monotonic high-water mark.
+        assert_eq!(
+            downloaded_after(false, Some(1000), 800, 200),
+            800
+        );
+        assert_eq!(
+            downloaded_after(false, Some(1000), 800, 900),
+            900
         );
     }
 }
