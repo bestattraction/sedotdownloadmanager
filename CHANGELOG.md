@@ -5,6 +5,17 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.6.19] - 2026-12-08
+
+### Fixed
+- **Main & Child Window Positioning**:
+  - Prevented `remember_layout` and `follow_zoom` from saving or latching onto the hidden window's `(0, 1)` geometry when SDM starts hidden in the tray (`Start::Session`).
+  - Passed `self.hidden` to `dialogs::publish_main_rect` so child dialogs (`Add torrent`, `Progress`, etc.) center cleanly on the primary monitor's work area instead of opening at the top-left corner while the main window is hidden.
+- **Torrent Trackers Daily Auto-Update**:
+  - Switched `refresh_public_trackers_if_stale` to `SystemTime` with a 5-minute check throttle so daily tracker updates run promptly after 24 hours or system wake.
+- **Windows 11 Frame & Taskbar Behaviour**:
+  - Kept `WS_CAPTION` permanently on Windows 11 with `WM_NCCALCSIZE` framing, added `WM_ERASEBKGND` theme fill, and set `DWMWA_DISALLOW_PEEK` on application windows.
+
 ## [0.6.18] - 2026-12-02
 
 ### Added

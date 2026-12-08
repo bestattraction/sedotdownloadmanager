@@ -10515,11 +10515,11 @@ impl App {
         // Kept at 100 % interface size (the system's logical pixels), as the window is made
         // before the zoom applies (main.rs).
         let zoom = ctx.zoom_factor();
-        let (outer, inner, maximized, minimized) = ctx.input(|i| {
+        let (outer, inner, maximized, minimized, visible) = ctx.input(|i| {
             let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized, v.minimized)
+            (v.outer_rect, v.inner_rect, v.maximized, v.minimized, v.visible())
         });
-        if minimized == Some(true) {
+        if self.hidden || minimized == Some(true) || visible == Some(false) {
             return;
         }
         if let Some(m) = maximized {
@@ -10556,7 +10556,11 @@ impl App {
         crate::scale::keys(ctx);
         let zoom = ctx.zoom_factor();
         let settled = zoom == self.zoom;
-        if settled && !self.fitted && ctx.input(|i| i.viewport().outer_rect).is_some() {
+        if settled
+            && !self.fitted
+            && !self.hidden
+            && ctx.input(|i| i.viewport().outer_rect).is_some()
+        {
             self.fitted = true;
             if self.settings.window.is_none()
                 && !crate::offscreen()
@@ -12638,7 +12642,7 @@ impl App {
         // Not in the frame the interface size changed in: the window's rect is measured at the
         // old one then.
         if self.follow_zoom(&ctx) {
-            dialogs::publish_main_rect(&ctx);
+            dialogs::publish_main_rect(&ctx, self.hidden);
         }
         // Incoming commands and the clock (downloads, queues, Scheduler, saving…): `logic`, just
         // before, which runs minimized too.

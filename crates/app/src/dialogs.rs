@@ -29,13 +29,13 @@ fn is_valid_main_rect(rc: egui::Rect, minimized: bool) -> bool {
     !minimized && rc.is_positive() && rc.min.x > -16000.0 && rc.min.y > -16000.0
 }
 
-pub fn publish_main_rect(ctx: &egui::Context) {
+pub fn publish_main_rect(ctx: &egui::Context, app_hidden: bool) {
     let (rc, minimized, hidden) = ctx.input(|i| {
         let vp = i.viewport();
         (
             vp.outer_rect,
             vp.minimized == Some(true),
-            vp.visible() == Some(false),
+            app_hidden || vp.visible() == Some(false),
         )
     });
     if !hidden

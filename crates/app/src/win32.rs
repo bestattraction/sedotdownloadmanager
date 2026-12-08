@@ -157,10 +157,29 @@ pub fn main_window_in_front() -> Option<bool> {
 /// (Direct3D with no usable adapter, renderer.rs) leaves its own window behind under the same
 /// title until the event loop next runs, and a dialog owned by that window goes down with it
 /// (#337).
+/// Disable Windows Aero Peek live preview when hovering this window's grouped taskbar thumbnail,
+/// preventing DWM from fading other apps to the desktop wallpaper.
+unsafe fn disallow_peek(hwnd: HWND) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_DISALLOW_PEEK, DwmSetWindowAttribute};
+    let on: i32 = 1;
+    // SAFETY: our own window; `on` is a valid i32 local read during the call.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_DISALLOW_PEEK as u32,
+            &on as *const i32 as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
 pub fn set_main_window(cc: &eframe::CreationContext<'_>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
-        MAIN_WINDOW.store(h.hwnd.get(), std::sync::atomic::Ordering::Relaxed);
+        let hwnd = h.hwnd.get();
+        MAIN_WINDOW.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: valid Win32 HWND just obtained from `cc.window_handle()`.
+        unsafe { disallow_peek(hwnd as HWND) };
     }
 }
 
@@ -985,6 +1004,18 @@ pub(crate) fn drawn_ex_style(ex: u32) -> u32 {
     ex & !(WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)
 }
 
+/// The actual `GWL_STYLE` applied to a window framed by [`caption_less`].
+/// On Windows 11, `WS_CAPTION` stays on permanently (with `WM_NCCALCSIZE` hiding the system
+/// title bar) so DWM plays native minimize/restore/taskbar animations without `WS_POPUP` quirks.
+fn applied_style(style: u32, kind: Drawn, caption_for_anim: bool) -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_POPUP};
+    if windows_11() {
+        (drawn_style(style, kind) & !WS_POPUP) | WS_CAPTION
+    } else {
+        drawn_style(style, kind) | if caption_for_anim { WS_CAPTION } else { 0 }
+    }
+}
+
 /// Frame our window `hwnd`, whose title bar is ours, without a caption style ([`drawn_style`]).
 /// Its subclass keeps the styles when winit sets its own again (on every change of its window
 /// flags) and hit-tests the drawn title bar. Again on the same window: the styles applied again.
@@ -1006,7 +1037,7 @@ unsafe fn caption_less(hwnd: HWND, kind: Drawn) {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, drawn_ex_style(ex) as isize);
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        SetWindowLongPtrW(hwnd, GWL_STYLE, drawn_style(style, kind) as isize);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, applied_style(style, kind, false) as isize);
         // Windows 11 rounds a window with a caption style by itself, not a popup: asked for.
         let corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(
@@ -1015,6 +1046,7 @@ unsafe fn caption_less(hwnd: HWND, kind: Drawn) {
             &corner as *const _ as *const c_void,
             size_of::<i32>() as u32,
         );
+        disallow_peek(hwnd);
         // The frame measured again (WM_NCCALCSIZE), by the system.
         SetWindowPos(
             hwnd,
@@ -1088,12 +1120,32 @@ thread_local! {
     /// The windows framed by [`caption_less`] that have the caption style for the length of a
     /// minimize, maximize or restore ([`animation_caption`]), by HWND.
     static ANIMATING: std::cell::RefCell<std::collections::HashSet<isize>> = Default::default();
+    /// Windows waiting on the restore/maximize animation timer before dropping `WS_CAPTION`.
+    static ANIMATION_TIMERS: std::cell::RefCell<std::collections::HashSet<isize>> = Default::default();
     /// Those of them that have it for the moment they are hidden ([`fade_caption`]).
     static FADING: std::cell::RefCell<std::collections::HashSet<isize>> = Default::default();
 }
 
+const ANIMATION_SETTLE_TIMER: usize = 0x4D44_4D01;
+
 fn animating(hwnd: HWND) -> bool {
     ANIMATING.with(|s| s.try_borrow().is_ok_and(|s| s.contains(&(hwnd as isize))))
+}
+
+fn animation_timer_active(hwnd: HWND) -> bool {
+    ANIMATION_TIMERS.with(|s| s.try_borrow().is_ok_and(|s| s.contains(&(hwnd as isize))))
+}
+
+fn set_animation_timer(hwnd: HWND, active: bool) {
+    ANIMATION_TIMERS.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if active {
+                s.insert(hwnd as isize);
+            } else {
+                s.remove(&(hwnd as isize));
+            }
+        }
+    });
 }
 
 /// The message a window framed by [`caption_less`] posts itself when it changed size or place
@@ -1121,7 +1173,7 @@ fn settled_message() -> u32 {
 /// `hwnd` is a window of this thread framed by [`caption_less`] as `kind`.
 unsafe fn animation_caption(hwnd: HWND, kind: Drawn, on: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, SWP_NOSIZE, WS_CAPTION};
-    if animating(hwnd) == on {
+    if windows_11() || animating(hwnd) == on {
         return;
     }
     // First: the subclass's WM_STYLECHANGING keeps the caption style only while it is listed.
@@ -1187,7 +1239,7 @@ fn fading(hwnd: HWND) -> bool {
 /// `hwnd` is a window of this thread framed by [`caption_less`] as `kind`.
 unsafe fn fade_caption(hwnd: HWND, kind: Drawn, on: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, WS_CAPTION};
-    if on == fading(hwnd) || (on && animating(hwnd)) {
+    if windows_11() || on == fading(hwnd) || (on && animating(hwnd)) {
         return;
     }
     // First: the subclass's WM_STYLECHANGING keeps the caption style only while it is listed.
@@ -1401,7 +1453,7 @@ unsafe extern "system" fn caption_less_proc(
         WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
         WM_NCLBUTTONUP, WM_NCMBUTTONDOWN, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
         WM_NCRBUTTONUP, WM_STYLECHANGING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
-        WS_CAPTION, WS_MINIMIZE,
+        WS_MINIMIZE,
     };
     if matches!(msg, WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN) {
         notify_nonclient_click();
@@ -1430,6 +1482,7 @@ unsafe extern "system" fn caption_less_proc(
             TASKBAR_BUTTONS.with_borrow_mut(|(_, windows)| {
                 windows.remove(&(hwnd as isize));
             });
+            set_animation_timer(hwnd, false);
             forget_caption(hwnd as isize);
         }
         WM_STYLECHANGING if lparam != 0 => {
@@ -1438,22 +1491,24 @@ unsafe extern "system" fn caption_less_proc(
             let s = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
             match wparam as i32 {
                 GWL_STYLE => {
-                    // The caption style stays only for the length of an animation.
-                    let caption = if animating(hwnd) { WS_CAPTION } else { 0 };
-                    s.styleNew = drawn_style(s.styleNew, kind) | caption;
+                    s.styleNew = applied_style(
+                        s.styleNew,
+                        kind,
+                        animating(hwnd) || fading(hwnd),
+                    );
                 }
                 GWL_EXSTYLE => s.styleNew = drawn_ex_style(s.styleNew),
                 _ => {}
             }
             return 0;
         }
-        // With the caption style of an animation (#874): the frame of the window without it,
-        // the client filling the window inside its sizing frame as before, so its picture
-        // doesn't move. Minimized, the system's.
+        // With the caption style of an animation (#874) or permanently on Windows 11: the frame of
+        // the window without it, the client filling the window inside its sizing frame as before,
+        // so its picture doesn't move. Minimized, the system's.
         // SAFETY: our own window.
         WM_NCCALCSIZE
             if lparam != 0
-                && animating(hwnd)
+                && (windows_11() || animating(hwnd))
                 && unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_MINIMIZE == 0 =>
         {
             // SAFETY: with wParam TRUE, lParam points to NCCALCSIZE_PARAMS, whose first
@@ -1486,15 +1541,37 @@ unsafe extern "system" fn caption_less_proc(
                 SC_MINIMIZE | SC_MAXIMIZE | SC_RESTORE
             ) =>
         {
+            use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
             // SAFETY: our own window, framed by caption_less as `kind`, on its thread.
             unsafe {
+                set_animation_timer(hwnd, false);
                 animation_caption(hwnd, kind, true);
+                let is_restore_or_max =
+                    matches!((wparam & 0xFFF0) as u32, SC_MAXIMIZE | SC_RESTORE);
+                if is_restore_or_max {
+                    set_animation_timer(hwnd, true);
+                    SetTimer(hwnd, ANIMATION_SETTLE_TIMER, 260, None);
+                }
                 let res = DefSubclassProc(hwnd, msg, wparam, lparam);
-                if IsIconic(hwnd) == 0 {
+                if !is_restore_or_max && IsIconic(hwnd) == 0 {
                     animation_caption(hwnd, kind, false);
                 }
                 return res;
             }
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER
+            if wparam == ANIMATION_SETTLE_TIMER =>
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::KillTimer;
+            // SAFETY: our own window and timer id.
+            unsafe {
+                KillTimer(hwnd, ANIMATION_SETTLE_TIMER);
+                set_animation_timer(hwnd, false);
+                if IsIconic(hwnd) == 0 {
+                    animation_caption(hwnd, kind, false);
+                }
+            }
+            return 0;
         }
         // Hidden (into the tray): the caption style for that moment, so it fades out as a window
         // with a title bar does (#874), taken back once it is hidden.
@@ -1506,22 +1583,37 @@ unsafe extern "system" fn caption_less_proc(
                 // SAFETY: our own window, framed by caption_less as `kind`, on its thread.
                 unsafe { fade_caption(hwnd, kind, msg == WM_WINDOWPOSCHANGING) };
             }
-            if msg == WM_WINDOWPOSCHANGED && animating(hwnd) {
-                // As below.
-                // SAFETY: a message posted to our own window.
-                unsafe { PostMessageW(hwnd, settled_message(), 0, 0) };
+            if msg == WM_WINDOWPOSCHANGED && animating(hwnd) && !animation_timer_active(hwnd) {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetTimer};
+                // SAFETY: our own window, on its thread.
+                unsafe {
+                    if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                        set_animation_timer(hwnd, true);
+                        SetTimer(hwnd, ANIMATION_SETTLE_TIMER, 260, None);
+                    } else {
+                        PostMessageW(hwnd, settled_message(), 0, 0);
+                    }
+                }
             }
         }
         // Back from the taskbar some other way (winit restoring it, a program's ShowWindow):
-        // the caption style goes as soon as the change is over.
-        WM_WINDOWPOSCHANGED if animating(hwnd) => {
-            // SAFETY: a message posted to our own window.
-            unsafe { PostMessageW(hwnd, settled_message(), 0, 0) };
+        // the caption style goes after the DWM animation settles (or immediately when hidden).
+        WM_WINDOWPOSCHANGED if animating(hwnd) && !animation_timer_active(hwnd) => {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetTimer};
+            // SAFETY: our own window, on its thread.
+            unsafe {
+                if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                    set_animation_timer(hwnd, true);
+                    SetTimer(hwnd, ANIMATION_SETTLE_TIMER, 260, None);
+                } else {
+                    PostMessageW(hwnd, settled_message(), 0, 0);
+                }
+            }
         }
         m if m == settled_message() => {
             // SAFETY: our own window, framed by caption_less as `kind`, on its thread.
             unsafe {
-                if IsIconic(hwnd) == 0 {
+                if !animation_timer_active(hwnd) && IsIconic(hwnd) == 0 {
                     animation_caption(hwnd, kind, false);
                 }
             }
@@ -1529,6 +1621,25 @@ unsafe extern "system" fn caption_less_proc(
         }
         // Activation changes repaint the non-client area: with lParam -1 the system skips that.
         WM_NCACTIVATE => return unsafe { DefSubclassProc(hwnd, msg, wparam, -1) },
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND if wparam != 0 => {
+            use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC};
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+            let bg = crate::winui::BG();
+            let colorref =
+                (u32::from(bg.b()) << 16) | (u32::from(bg.g()) << 8) | u32::from(bg.r());
+            // SAFETY: our own window and valid HDC in wparam; brush is deleted immediately.
+            unsafe {
+                let mut rc: RECT = zeroed();
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    let brush = CreateSolidBrush(colorref);
+                    if !brush.is_null() {
+                        FillRect(wparam as HDC, &rc, brush);
+                        DeleteObject(brush);
+                    }
+                }
+            }
+            return 1;
+        }
         WM_SYSCOMMAND if (wparam & 0xFFF0) == SC_HIDE_TO_TRAY => {
             HIDE_ASKED.with(|s| {
                 if let Ok(mut s) = s.try_borrow_mut() {
@@ -1842,7 +1953,7 @@ mod caption_less_tests {
                 caption_less(hwnd, kind);
                 let st = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-                assert_eq!(st, drawn_style(style, kind));
+                assert_eq!(st, applied_style(style, kind, false));
                 // winit setting its caption style again: the subclass keeps ours.
                 SetWindowLongPtrW(hwnd, GWL_STYLE, (st | WS_CAPTION) as isize);
                 assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st);
@@ -1852,7 +1963,7 @@ mod caption_less_tests {
                 GetClientRect(hwnd, &mut c);
                 let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
                 windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
-                let [l, t, r, b] = styles_frame(st, ex);
+                let [l, t, r, b] = styles_frame(drawn_style(style, kind), ex);
                 assert_eq!([at.x - w.left, at.y - w.top], [l, t]);
                 assert_eq!(
                     [c.right, c.bottom],
@@ -1968,48 +2079,50 @@ mod caption_less_tests {
                 assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st);
                 assert!(!animating(hwnd));
                 assert_eq!(framed(hwnd), [l, t, l + r, t + b]);
-                // Hidden (#874: into the tray, so Windows fades it out): the caption style from
-                // the change's start, kept if winit sets its styles meanwhile, the frame
-                // untouched, gone once it is hidden. Shown, or moved, nothing changes. (The
-                // messages of the change, sent as the system sends them: the test window itself
-                // never shows.)
-                use windows_sys::Win32::UI::WindowsAndMessaging::{
-                    SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGED,
-                    WM_WINDOWPOSCHANGING,
-                };
-                for change in [SWP_HIDEWINDOW, SWP_SHOWWINDOW, 0] {
+                if !windows_11() {
+                    // Hidden (#874: into the tray, so Windows fades it out): the caption style from
+                    // the change's start, kept if winit sets its styles meanwhile, the frame
+                    // untouched, gone once it is hidden. Shown, or moved, nothing changes. (The
+                    // messages of the change, sent as the system sends them: the test window itself
+                    // never shows.)
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGED,
+                        WM_WINDOWPOSCHANGING,
+                    };
+                    for change in [SWP_HIDEWINDOW, SWP_SHOWWINDOW, 0] {
+                        let mut pos: WINDOWPOS = zeroed();
+                        pos.hwnd = hwnd;
+                        pos.flags = change | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                        let lp = &mut pos as *mut WINDOWPOS as LPARAM;
+                        SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, lp);
+                        let during = if change == SWP_HIDEWINDOW {
+                            st | WS_CAPTION
+                        } else {
+                            st
+                        };
+                        assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, during);
+                        SetWindowLongPtrW(hwnd, GWL_STYLE, st as isize);
+                        assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, during);
+                        assert_eq!(framed(hwnd), [l, t, l + r, t + b]);
+                        SendMessageW(hwnd, WM_WINDOWPOSCHANGED, 0, lp);
+                        assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st);
+                        assert!(!animating(hwnd) && !fading(hwnd));
+                        assert_eq!(framed(hwnd), [l, t, l + r, t + b]);
+                    }
+                    // Hidden while it sits minimized with the caption of its animation: it keeps
+                    // it (it goes once the window is back, as above).
+                    animation_caption(hwnd, kind, true);
                     let mut pos: WINDOWPOS = zeroed();
                     pos.hwnd = hwnd;
-                    pos.flags = change | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                    pos.flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
                     let lp = &mut pos as *mut WINDOWPOS as LPARAM;
                     SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, lp);
-                    let during = if change == SWP_HIDEWINDOW {
-                        st | WS_CAPTION
-                    } else {
-                        st
-                    };
-                    assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, during);
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, st as isize);
-                    assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, during);
-                    assert_eq!(framed(hwnd), [l, t, l + r, t + b]);
                     SendMessageW(hwnd, WM_WINDOWPOSCHANGED, 0, lp);
+                    assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st | WS_CAPTION);
+                    assert!(animating(hwnd));
+                    animation_caption(hwnd, kind, false);
                     assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st);
-                    assert!(!animating(hwnd) && !fading(hwnd));
-                    assert_eq!(framed(hwnd), [l, t, l + r, t + b]);
                 }
-                // Hidden while it sits minimized with the caption of its animation: it keeps
-                // it (it goes once the window is back, as above).
-                animation_caption(hwnd, kind, true);
-                let mut pos: WINDOWPOS = zeroed();
-                pos.hwnd = hwnd;
-                pos.flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
-                let lp = &mut pos as *mut WINDOWPOS as LPARAM;
-                SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, lp);
-                SendMessageW(hwnd, WM_WINDOWPOSCHANGED, 0, lp);
-                assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st | WS_CAPTION);
-                assert!(animating(hwnd));
-                animation_caption(hwnd, kind, false);
-                assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, st);
                 DestroyWindow(hwnd);
             }
         }

@@ -400,17 +400,19 @@ pub async fn update_public_trackers_now() -> Result<usize, String> {
 }
 
 /// Check if cached trackers need refresh (older than 24 hours / 1 day or missing), and fetch in background.
-/// Safe to call from `App::tick`; throttled to check disk metadata at most once per hour.
+/// Safe to call from `App::tick`; throttled to check disk metadata at most once every 5 minutes.
 pub fn refresh_public_trackers_if_stale(rt: &tokio::runtime::Handle) {
     use std::sync::atomic::{AtomicBool, Ordering};
-    static LAST_CHECK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static LAST_CHECK: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
     static REFRESHING: AtomicBool = AtomicBool::new(false);
 
-    let now = std::time::Instant::now();
+    let now = std::time::SystemTime::now();
     {
         let mut last = LAST_CHECK.lock().unwrap();
-        if last.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_secs(3600))
-        {
+        if last.is_some_and(|t| {
+            now.duration_since(t)
+                .is_ok_and(|d| d < std::time::Duration::from_secs(300))
+        }) {
             return;
         }
         *last = Some(now);
@@ -442,7 +444,10 @@ pub fn refresh_public_trackers_if_stale(rt: &tokio::runtime::Handle) {
         }
         rt.spawn(async move {
             let _reset = Reset;
-            let _ = update_public_trackers_now().await;
+            match update_public_trackers_now().await {
+                Ok(n) => tracing::info!("public trackers auto-updated ({n} trackers)"),
+                Err(e) => tracing::warn!("public trackers auto-update failed: {e}"),
+            }
         });
     }
 }
