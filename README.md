@@ -15,7 +15,7 @@
 
 <p align="center">
   🧩 <b>Browser Extension:</b><br>
-  Available on <a href="https://addons.mozilla.org/en-US/firefox/addon/sedot-download-manager/">Firefox Add-ons</a> and Chromium (Chrome, Edge, Brave, Opera, Vivaldi). See <a href="#browser-extension-guide">Browser Extension Guide</a> below.
+  Available on <a href="https://microsoftedge.microsoft.com/addons/detail/sedot-download-manager/mknjfljnghnjngefcmmidmlddamlhlgm">Microsoft Edge Add-ons</a>, <a href="https://addons.mozilla.org/en-US/firefox/addon/sedot-download-manager/">Firefox Add-ons</a>, and Chromium (Chrome, Brave, Opera, Vivaldi). See <a href="#browser-extension-guide">Browser Extension Guide</a> below.
 </p>
 
 <p align="center">
@@ -73,7 +73,10 @@ The **Sedot Download Manager Extension** integrates seamlessly with your web bro
 
 ### 1. Installation
 
-#### For Chromium Browsers (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi):
+#### For Microsoft Edge:
+1. **Direct Install (Recommended)**: Install directly from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/sedot-download-manager/mknjfljnghnjngefcmmidmlddamlhlgm) by clicking **Get**. Edge will handle installation and keep the extension automatically updated.
+
+#### For Other Chromium Browsers (Google Chrome, Brave, Opera, Vivaldi) & Manual Edge Install:
 1. Download `sdm-chromium.zip` from [Releases](https://github.com/bestattraction/sedotdownloadmanager/releases) (or find it in your SDM installation folder under `extension/chromium`).
 2. Unzip the file to a folder of your choice.
 3. Open your browser and navigate to the Extensions management page:
@@ -276,7 +279,7 @@ Built with Rust, egui, librqbit, yt-dlp, and ffmpeg. Bundled icons and artwork r
   re-balancing until the last byte.
 - **Resumes** after a crash, a restart or a dropped connection, without starting over.
 - **Catches downloads from Firefox, Chrome, Edge, Brave, Opera, Vivaldi and Helium** (the
-  extension is on Firefox Add-ons and the Chrome Web Store), and gives them back to the browser
+  extension is on Microsoft Edge Add-ons and Firefox Add-ons), and gives them back to the browser
   when MDM isn't running.
 - **Downloads videos** from web pages (a button appears over the video; playlists, subtitles,
   subtitle-only downloads, embed in video, the sound alone), **image galleries** with gallery-dl,
