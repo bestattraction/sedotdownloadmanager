@@ -10,7 +10,7 @@ pub const UNPACKED_ID: &str = "daadellipncgkggmmgaimhcndgblechg";
 pub const STORE_ID: &str = "STORE_ID_PENDING";
 /// Its IDs in Microsoft Edge Add-ons and Opera add-ons, which give their own; placeholders until
 /// listed there, never served then (`valid_id`).
-pub const OTHER_STORE_IDS: [&str; 2] = ["EDGE_ADDONS_ID_PENDING", "OPERA_ADDONS_ID_PENDING"];
+pub const OTHER_STORE_IDS: [&str; 2] = ["mknjfljnghnjngefcmmidmlddamlhlgm", "OPERA_ADDONS_ID_PENDING"];
 /// The Firefox add-on's page on addons.mozilla.org (listed: Firefox installs and updates it from
 /// there).
 pub const FIREFOX_PAGE: &str = "https://addons.mozilla.org/firefox/addon/sedot-download-manager/";
@@ -133,6 +133,7 @@ mod tests {
         assert_eq!(UNPACKED_ID, "daadellipncgkggmmgaimhcndgblechg");
         let ids = chromium_ids();
         assert!(ids.contains(&UNPACKED_ID), "{ids:?}");
+        assert!(ids.contains(&"mknjfljnghnjngefcmmidmlddamlhlgm"), "{ids:?}");
         assert_eq!(store_page(), None);
     }
 

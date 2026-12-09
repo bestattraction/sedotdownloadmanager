@@ -5,6 +5,13 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.6.20] - 2026-12-09
+
+### Fixed
+- **Microsoft Edge Add-ons Store Extension Integration**:
+  - Added the published Microsoft Edge Add-ons extension ID (`mknjfljnghnjngefcmmidmlddamlhlgm`) to `OTHER_STORE_IDS` (`allowed_origins`) so the Native Messaging Host accepts connections from the Edge Store extension without returning `#forbidden`.
+  - Stopped `extension/background.js` from automatically opening the legacy `misterdownloadmanager.com/help/browser-help.html` tab on `onInstalled`.
+
 ## [0.6.19] - 2026-12-08
 
 ### Fixed

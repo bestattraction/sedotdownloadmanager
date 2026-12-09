@@ -510,16 +510,17 @@ const ok = (what) => {
   ok("no host: nothing taken, nothing paused, the badge says so");
 }
 
-// The extension installed without the app: the help page opens at its section.
+// The extension installed without the app: no external help tab opens, menus are created.
 {
-  const { api, calls, listeners } = fakeApi({ firefox: false, host: false });
+  const { api, calls, listeners, store } = fakeApi({ firefox: false, host: false });
   load(api, false);
   await listeners.installed({ reason: "install" });
   await settle();
-  assert.ok(calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-installed")));
+  assert.ok(!calls.some((c) => c[0] === "openTab"));
+  assert.equal(store.status.why, "not-installed");
   const items = calls.filter((c) => c[0] === "menu-item").map((c) => c[1].id);
   assert.deepEqual(items, ["mdm-link", "mdm-selected", "mdm-all"]);
-  ok("installed without the app: the help page, the menus");
+  ok("installed without the app: no help tab, the menus");
 }
 
 // A form's download: posted again by the app with the same body (it can't be a GET).

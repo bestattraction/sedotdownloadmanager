@@ -2739,8 +2739,7 @@ ext.runtime.onInstalled.addListener(async (details) => {
   // Hello: the app learns the extension is there (its offer window says Connected).
   const r = await refreshRules();
   if (details.reason === "install" && !r) {
-    const { why } = await readStatus();
-    explain(why || "not-installed");
+    await readStatus();
   }
   injectOpenTabs();
 });
