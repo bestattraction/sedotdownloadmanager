@@ -1806,7 +1806,13 @@ impl Progress {
                     .zip(item.torrent.as_ref())
                     .and_then(|(t, spec)| crate::torrents::details_of(&t, &spec.hash)),
             };
-            if let Some(details) = fresh {
+            if let Some(mut details) = fresh {
+                if details.pieces.is_empty()
+                    && let Some(prev) = &self.last_torrent_details
+                    && !prev.pieces.is_empty()
+                {
+                    details.pieces = prev.pieces.clone();
+                }
                 self.last_torrent_details = Some(details);
                 self.torrent_details_gen = self.torrent_details_gen.wrapping_add(1);
             } else if self.last_torrent_details.is_none()
@@ -1876,7 +1882,7 @@ impl Progress {
             .as_ref()
             .map(|d| d.pieces.as_slice())
             .unwrap_or(&[]);
-        piece_bar(p, o, pieces);
+        piece_bar(p, o, pieces, item.fraction());
         let Some(d) = self.last_torrent_details.as_ref() else {
             table(ui, p, o, "t-none", &[(25.0, "")], &[], &[], false, None);
             text(
@@ -2094,7 +2100,7 @@ impl Progress {
 }
 
 /// The segment bar: shows total cumulative progress filled proportionally from left to right.
-fn piece_bar(p: &egui::Painter, o: Pos2, pieces: &[bool]) {
+fn piece_bar(p: &egui::Painter, o: Pos2, pieces: &[bool], fallback_frac: Option<f64>) {
     let (x0, y0) = (o.x + 17.0, o.y + 249.0);
     let border = crate::theme::colors().segment_border;
     fill(p, x0, y0, x0 + 512.0, y0, border);
@@ -2104,8 +2110,14 @@ fn piece_bar(p: &egui::Painter, o: Pos2, pieces: &[bool]) {
     let ix = o.x + 18.0;
 
     let total = pieces.len();
-    let have = pieces.iter().filter(|&&x| x).count();
-    let filled_cols = (have * 511).checked_div(total).unwrap_or(0).min(511);
+    let filled_cols = if total > 0 {
+        let have = pieces.iter().filter(|&&x| x).count();
+        (have * 511).checked_div(total).unwrap_or(0).min(511)
+    } else if let Some(f) = fallback_frac {
+        ((f.clamp(0.0, 1.0) * 511.0).round() as usize).min(511)
+    } else {
+        0
+    };
 
     if filled_cols > 0 {
         for (row, cols) in seg_rows().enumerate() {

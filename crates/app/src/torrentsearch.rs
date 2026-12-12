@@ -91,6 +91,74 @@ pub struct EztvResponse {
     pub torrents: Vec<EztvItem>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct KnabenHit {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub hash: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub seeders: u32,
+    #[serde(default)]
+    pub peers: u32,
+    #[serde(default, rename = "liveSeeders")]
+    pub live_seeders: Option<u32>,
+    #[serde(default, rename = "livePeers")]
+    pub live_peers: Option<u32>,
+    #[serde(default)]
+    pub date: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct KnabenResponse {
+    #[serde(default)]
+    pub hits: Vec<KnabenHit>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct YtsTorrent {
+    #[serde(default)]
+    pub hash: String,
+    #[serde(default)]
+    pub quality: String,
+    #[serde(default, rename = "type")]
+    pub release_type: String,
+    #[serde(default)]
+    pub video_codec: String,
+    #[serde(default)]
+    pub seeds: u32,
+    #[serde(default)]
+    pub peers: u32,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub date_uploaded_unix: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct YtsMovie {
+    #[serde(default)]
+    pub title_long: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub torrents: Vec<YtsTorrent>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct YtsData {
+    #[serde(default)]
+    pub movies: Vec<YtsMovie>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct YtsResponse {
+    #[serde(default)]
+    pub data: Option<YtsData>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortColumn {
     Name,
@@ -417,6 +485,116 @@ async fn search_nyaa(client: &reqwest::Client, query: &str) -> Vec<TorrentSearch
         .unwrap_or_default()
 }
 
+pub fn parse_knaben_hits(data: KnabenResponse) -> Vec<TorrentSearchResult> {
+    let mut results = Vec::new();
+    for it in data.hits {
+        let hash = it.hash.trim().to_ascii_lowercase();
+        if hash.len() != 40 || it.title.is_empty() {
+            continue;
+        }
+        let seeders = it.live_seeders.unwrap_or(it.seeders).max(it.seeders);
+        let leechers = it.live_peers.unwrap_or(it.peers).max(it.peers);
+        let added = it.date.as_deref().map(parse_rfc3339_date).unwrap_or(0);
+        results.push(TorrentSearchResult {
+            name: it.title,
+            info_hash: hash,
+            size: it.bytes,
+            seeders,
+            leechers,
+            added,
+        });
+    }
+    results
+}
+
+async fn search_knaben(client: &reqwest::Client, query: &str) -> Vec<TorrentSearchResult> {
+    let body = serde_json::json!({
+        "search_field": "title",
+        "query": query,
+        "order_by": "seeders",
+        "order_direction": "desc",
+        "size": 100,
+        "hide_unsafe": true,
+    });
+    let Ok(resp) = client
+        .post("https://api.knaben.org/v1")
+        .json(&body)
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    resp.json::<KnabenResponse>()
+        .await
+        .map(parse_knaben_hits)
+        .unwrap_or_default()
+}
+
+pub fn parse_yts_response(resp: YtsResponse) -> Vec<TorrentSearchResult> {
+    let mut results = Vec::new();
+    let Some(data) = resp.data else {
+        return results;
+    };
+    for movie in data.movies {
+        let base = if movie.title_long.trim().is_empty() {
+            movie.title.trim()
+        } else {
+            movie.title_long.trim()
+        };
+        if base.is_empty() {
+            continue;
+        }
+        for t in movie.torrents {
+            let hash = t.hash.trim().to_ascii_lowercase();
+            if hash.len() != 40 {
+                continue;
+            }
+            let tags: Vec<&str> = [
+                t.quality.trim(),
+                t.release_type.trim(),
+                t.video_codec.trim(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+            let name = if tags.is_empty() {
+                format!("{base} [YTS]")
+            } else {
+                format!("{base} [{}] [YTS]", tags.join(" "))
+            };
+            results.push(TorrentSearchResult {
+                name,
+                info_hash: hash,
+                size: t.size_bytes,
+                seeders: t.seeds,
+                leechers: t.peers,
+                added: t.date_uploaded_unix,
+            });
+        }
+    }
+    results
+}
+
+async fn search_yts(client: &reqwest::Client, query: &str) -> Vec<TorrentSearchResult> {
+    let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    for base in [
+        "https://movies-api.accel.li/api/v2/list_movies.json",
+        "https://yts.lt/api/v2/list_movies.json",
+    ] {
+        let url = format!("{base}?query_term={encoded}&limit=50&sort_by=seeds");
+        if let Some(resp) = fetch_json::<YtsResponse>(client, &url).await {
+            let parsed = parse_yts_response(resp);
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+    Vec::new()
+}
+
 pub struct TorrentSearch {
     pub query: String,
     pub searching: Arc<AtomicBool>,
@@ -494,13 +672,15 @@ impl TorrentSearch {
         rt.spawn(async move {
             let client = build_client();
 
-            let (r_apibay, r_bitsearch, r_nyaa, r_torrents_csv, r_solid, r_eztv) = tokio::join!(
+            let (r_apibay, r_bitsearch, r_nyaa, r_torrents_csv, r_solid, r_eztv, r_knaben, r_yts) = tokio::join!(
                 search_apibay(&client, &q),
                 search_bitsearch(&client, &q),
                 search_nyaa(&client, &q),
                 search_torrents_csv(&client, &q),
                 search_solidtorrents(&client, &q),
                 search_eztv(&client, &q),
+                search_knaben(&client, &q),
+                search_yts(&client, &q),
             );
 
             let mut map: HashMap<String, TorrentSearchResult> = HashMap::new();
@@ -512,6 +692,8 @@ impl TorrentSearch {
                 .chain(r_torrents_csv)
                 .chain(r_solid)
                 .chain(r_eztv)
+                .chain(r_knaben)
+                .chain(r_yts)
             {
                 if !matches_query(&it.name, &q) {
                     continue;
@@ -1288,5 +1470,76 @@ mod tests {
         ));
         assert!(!matches_query("Tears of Steel", "big buck bunny"));
         assert!(matches_query("Any Torrent Name", ""));
+    }
+
+    #[test]
+    fn test_parse_knaben_json() {
+        let json_str = r#"{
+            "hits": [
+                {
+                    "title": "ubuntu-26.04-desktop-amd64.iso",
+                    "hash": "DAFC8C076CA2F3ED376EEAE7C76A0D6BE2415C45",
+                    "bytes": 6517612871,
+                    "seeders": 110,
+                    "peers": 56,
+                    "liveSeeders": 116,
+                    "livePeers": 72,
+                    "date": "2026-04-25T15:35:00+00:00"
+                }
+            ]
+        }"#;
+        let resp: KnabenResponse = serde_json::from_str(json_str).unwrap();
+        let items = parse_knaben_hits(resp);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "ubuntu-26.04-desktop-amd64.iso");
+        assert_eq!(
+            items[0].info_hash,
+            "dafc8c076ca2f3ed376eeae7c76a0d6be2415c45"
+        );
+        assert_eq!(items[0].size, 6517612871);
+        assert_eq!(items[0].seeders, 116);
+        assert_eq!(items[0].leechers, 72);
+        assert!(items[0].added > 0);
+    }
+
+    #[test]
+    fn test_parse_yts_json() {
+        let json_str = r#"{
+            "data": {
+                "movies": [
+                    {
+                        "title_long": "Matrix: Generation (2024)",
+                        "title": "Matrix: Generation",
+                        "torrents": [
+                            {
+                                "hash": "F998565DEB6A3E33E3F0AD40E3C8D62ED386F07A",
+                                "quality": "1080p",
+                                "type": "web",
+                                "video_codec": "x264",
+                                "seeds": 8,
+                                "peers": 2,
+                                "size_bytes": 948174848,
+                                "date_uploaded_unix": 1705961949
+                            }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let resp: YtsResponse = serde_json::from_str(json_str).unwrap();
+        let items = parse_yts_response(resp);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].name,
+            "Matrix: Generation (2024) [1080p web x264] [YTS]"
+        );
+        assert_eq!(
+            items[0].info_hash,
+            "f998565deb6a3e33e3f0ad40e3c8d62ed386f07a"
+        );
+        assert_eq!(items[0].size, 948174848);
+        assert_eq!(items[0].seeders, 8);
+        assert_eq!(items[0].leechers, 2);
+        assert_eq!(items[0].added, 1705961949);
     }
 }

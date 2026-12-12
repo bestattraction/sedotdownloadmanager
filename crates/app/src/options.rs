@@ -243,6 +243,8 @@ pub struct OptionsDialog {
     pub snoozed_until: Option<crate::finish::Until>,
     /// Resume now was clicked: the app ends the snooze (at once, not on OK).
     pub resume_snooze: bool,
+    /// Torrent settings... was clicked on the Downloads page: open TorrentSettings.
+    pub open_torrent_settings: bool,
 }
 
 impl OptionsDialog {
@@ -345,6 +347,7 @@ impl OptionsDialog {
             ua_auto: settings.own_user_agent().is_none(),
             snoozed_until: None,
             resume_snooze: false,
+            open_torrent_settings: false,
         }
     }
 
@@ -1349,6 +1352,18 @@ impl OptionsDialog {
         winui::etched_h(&p, o.x + 21.0, o.y + 367.0, 381.0);
         self.user_agent(ui, o);
         winui::etched_h(&p, o.x + 21.0, o.y + 426.0, 381.0);
+        if winui::button_light(
+            ui,
+            r(o, 21.0, 436.0, 130.0, 21.0),
+            "Torrent settings...",
+            ButtonKind::Normal,
+            false,
+        )
+        .clicked()
+        {
+            self.open_torrent_settings = true;
+            ui.ctx().request_repaint();
+        }
         winui::text_right(
             &p,
             o.x + edit_x - 17.0,

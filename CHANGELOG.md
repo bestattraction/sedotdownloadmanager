@@ -5,6 +5,18 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.6.21] - 2026-12-12
+
+### Added
+- **Torrent Settings Shortcut in Configuration**:
+  - Added a **Torrent settings...** button in **Sedot Download Manager Configuration → Downloads** to open Torrent Settings directly.
+- **More Public Torrent Search Indexers**:
+  - Added **Knaben** (`api.knaben.org`) and **YTS** (`movies-api.accel.li` with `yts.lt` fallback) to **Torrent Search**, bringing the parallel indexer count to 8.
+
+### Fixed
+- **Paused Torrent Progress Bar Blinking**:
+  - Preserved cached torrent piece bitmaps in `Progress` when pausing (`api_dump_haves` returns `TorrentIsNotLive`) and added an `item.fraction()` fallback in `piece_bar` so the blue piece progress bar stays steady when paused.
+
 ## [0.6.20] - 2026-12-09
 
 ### Fixed

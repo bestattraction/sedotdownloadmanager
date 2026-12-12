@@ -12077,6 +12077,10 @@ impl App {
         }
         if let Some(d) = &mut self.options {
             d.snoozed_until = self.snooze.until(unix_now());
+            if std::mem::take(&mut d.open_torrent_settings) && self.torrent_settings.is_none() {
+                self.torrent_settings =
+                    Some(crate::torrentdlg::TorrentSettings::new(&self.settings));
+            }
             match d.show(ctx, &self.downloads) {
                 Outcome::Open => {}
                 Outcome::Closed => {
