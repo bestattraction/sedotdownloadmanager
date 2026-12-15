@@ -24,6 +24,7 @@ pub const CHECK_AFTER_START: std::time::Duration = std::time::Duration::from_sec
 
 /// The official website: the home page and the user guide, docs/*.md made into pages by
 /// tools/website/build.py. GitHub (REPO) keeps what is GitHub's: issues, releases, the source.
+#[allow(dead_code)]
 pub const SITE: &str = "https://misterdownloadmanager.com";
 
 /// The website's languages besides English, its folders (`/de/help/`): tools/website/sitei18n.py's
@@ -36,6 +37,7 @@ const SITE_LANGS: &[&str] = &[
 /// The website's folder for the interface language `code` (a catalog's code: `de`, `pt-br`,
 /// `es-mx`…): the language itself, else its base language (`es-mx` reads `/es/`, `fr-ca`
 /// `/fr/`), else none, English. `zh-hant` stays English: the site has Simplified Chinese only.
+#[allow(dead_code)]
 fn site_lang(code: &str) -> Option<&'static str> {
     let code = code.to_ascii_lowercase();
     let base = code.split(['-', '_']).next().unwrap_or_default();
@@ -46,22 +48,18 @@ fn site_lang(code: &str) -> Option<&'static str> {
         .copied()
 }
 
-/// The website's address of a user guide page in the language `lang` (an interface language
-/// code): `doc` is the page's file in docs/ with an optional section (`"video.md"`,
-/// `"README.md#tutorials"`; the guide's contents are README.md), `""` the home page. The mapping
-/// is build.py's: docs/README.md is /help/, docs/<page>.md /help/<page>.html.
-pub fn page_url(doc: &str, lang: &str) -> String {
+/// The GitHub address of a user guide page: `doc` is the page's file in `docs/` with an
+/// optional section (`"video.md"`, `"README.md#tutorials"`; the guide's contents are
+/// `README.md`), `""` the repository home page.
+pub fn page_url(doc: &str, _lang: &str) -> String {
     let (file, anchor) = match doc.split_once('#') {
         Some((file, anchor)) => (file, format!("#{anchor}")),
         None => (doc, String::new()),
     };
-    let path = match file {
-        "" => "/".to_owned(),
-        "README.md" => "/help/".to_owned(),
-        page => format!("/help/{}.html", page.strip_suffix(".md").unwrap_or(page)),
-    };
-    let folder = site_lang(lang).map(|l| format!("/{l}")).unwrap_or_default();
-    format!("{SITE}{folder}{path}{anchor}")
+    if file.is_empty() {
+        return format!("{REPO}{anchor}");
+    }
+    format!("{REPO}/blob/main/docs/{file}{anchor}")
 }
 
 /// Open a page of the user guide on the website, in the interface language when the site has
@@ -625,7 +623,13 @@ impl Updates {
                         .clicked()
                         || enter
                     {
-                        crate::launch::open(&rel.page);
+                        let url = crate::update::download_url_for(
+                            install,
+                            &rel.version,
+                            &rel.assets,
+                        )
+                        .unwrap_or_else(|| rel.page.clone());
+                        crate::launch::open(&url);
                         return Outcome::Done(false);
                     }
                 }
@@ -1342,41 +1346,28 @@ mod tests {
         let at = |doc, lang| page_url(doc, lang);
         assert_eq!(
             at("README.md", "en"),
-            "https://misterdownloadmanager.com/help/"
+            "https://github.com/bestattraction/sedotdownloadmanager/blob/main/docs/README.md"
         );
         assert_eq!(
             at("README.md#tutorials", "en"),
-            "https://misterdownloadmanager.com/help/#tutorials"
+            "https://github.com/bestattraction/sedotdownloadmanager/blob/main/docs/README.md#tutorials"
         );
         assert_eq!(
             at("video.md", "de"),
-            "https://misterdownloadmanager.com/de/help/video.html"
+            "https://github.com/bestattraction/sedotdownloadmanager/blob/main/docs/video.md"
         );
         assert_eq!(
             at("queues-and-scheduler.md#the-scheduler-window", "ar"),
-            "https://misterdownloadmanager.com/ar/help/queues-and-scheduler.html#the-scheduler-window"
+            "https://github.com/bestattraction/sedotdownloadmanager/blob/main/docs/queues-and-scheduler.md#the-scheduler-window"
         );
-        assert_eq!(at("", "fr"), "https://misterdownloadmanager.com/fr/");
-        assert_eq!(at("", "en"), "https://misterdownloadmanager.com/");
-        // The site's folders: its own codes, a region read as its language, else English.
-        for (lang, folder) in [
-            ("pt-br", "/pt-br"),
-            ("pt", "/pt"),
-            ("zh-hans", "/zh-hans"),
-            ("es-mx", "/es"),
-            ("fr-ca", "/fr"),
-            ("zh-hant", ""),
-            ("sv", ""),
-            ("ca-es-valencia", ""),
-            ("he", ""),
-            ("", ""),
-        ] {
-            assert_eq!(
-                at("options.md", lang),
-                format!("https://misterdownloadmanager.com{folder}/help/options.html"),
-                "{lang}"
-            );
-        }
+        assert_eq!(
+            at("", "fr"),
+            "https://github.com/bestattraction/sedotdownloadmanager"
+        );
+        assert_eq!(
+            at("", "en"),
+            "https://github.com/bestattraction/sedotdownloadmanager"
+        );
     }
 
     /// The repository's root.
