@@ -1509,11 +1509,9 @@ mod tests {
             notice.text
         );
         assert!(!notice.link.is_empty());
-        assert!(
-            notice.url.starts_with("https://misterdownloadmanager.com/")
-                && notice.url.ends_with("/help/video.html#javascript-runtime"),
-            "{}",
-            notice.url
+        assert_eq!(
+            notice.url,
+            "https://github.com/bestattraction/sedotdownloadmanager/blob/main/docs/video.md#javascript-runtime"
         );
         // Nothing to offer at all: said with the reason.
         v.formats.clear();
