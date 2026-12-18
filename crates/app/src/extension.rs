@@ -110,6 +110,10 @@ fn is_gecko(row: &str) -> bool {
     mdm_ipc::browsers::named(row).is_some_and(|b| b.family == mdm_ipc::browsers::Family::Gecko)
 }
 
+fn is_edge(row: &str) -> bool {
+    row.to_ascii_lowercase().contains("edge")
+}
+
 impl Extension {
     pub fn new() -> Self {
         #[cfg(windows)]
@@ -258,6 +262,8 @@ impl Extension {
             let y = BANNER + 16.0 + k as f32 * ROW;
             let page = if is_gecko(name) {
                 Some(mdm_ipc::extension::FIREFOX_PAGE.to_owned())
+            } else if is_edge(name) {
+                Some(mdm_ipc::extension::EDGE_PAGE.to_owned())
             } else {
                 store.clone()
             };
@@ -1131,7 +1137,10 @@ mod tests {
         }
         for b in ["Google Chrome", "Helium", "Brave", "Your browser", ""] {
             assert!(!is_gecko(b), "{b}");
+            assert!(!is_edge(b), "{b}");
         }
+        assert!(is_edge("Microsoft Edge"));
+        assert!(!is_gecko("Microsoft Edge"));
     }
 
     /// Long enough for anything a test waits for to come on the slowest runner: a deadlock

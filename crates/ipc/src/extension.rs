@@ -14,6 +14,9 @@ pub const OTHER_STORE_IDS: [&str; 2] = ["mknjfljnghnjngefcmmidmlddamlhlgm", "OPE
 /// The Firefox add-on's page on addons.mozilla.org (listed: Firefox installs and updates it from
 /// there).
 pub const FIREFOX_PAGE: &str = "https://addons.mozilla.org/firefox/addon/sedot-download-manager/";
+/// The Microsoft Edge Add-ons page for Sedot Download Manager.
+pub const EDGE_PAGE: &str =
+    "https://microsoftedge.microsoft.com/addons/detail/sedot-download-manager/mknjfljnghnjngefcmmidmlddamlhlgm";
 /// The Firefox add-on's ID (extension/manifest.firefox.json).
 pub const FIREFOX_ID: &str = "integration@sedotdownloadmanager.com";
 /// Chrome's update service: an external-install entry naming it makes Chrome offer the store's
