@@ -1792,6 +1792,20 @@ pub(crate) fn lookup_error(
     } else if lower.contains("unsupported url") {
         // i18n: the Download video window: yt-dlp found no video on the page
         "No video found on this page. Play the video, then use the Download video button over it."
+    } else if lower.contains("phantomjs") {
+        if store.is_some() {
+            // i18n: the Download video window: yt-dlp asked for PhantomJS (a site's JS bot challenge), even with {browser}'s cookies
+            return named(
+                "The site sent a JavaScript bot challenge that yt-dlp needs PhantomJS for, even with {browser}'s cookies. Open the video in {browser} and use the Download video button over it, switch off any VPN/proxy, or install PhantomJS on your PATH.",
+            );
+        }
+        if sent {
+            // i18n: the Download video window: yt-dlp asked for PhantomJS even with the page's cookies from the browser
+            "The site sent a JavaScript bot challenge that yt-dlp needs PhantomJS for, even with your browser's cookies. Play the video in your browser and use the Download video button over it, switch off any VPN/proxy, or install PhantomJS on your PATH."
+        } else {
+            // i18n: the Download video window: yt-dlp asked for PhantomJS because the site sent a JavaScript bot challenge and no browser cookies were used
+            "The site sent a JavaScript bot challenge that yt-dlp needs PhantomJS for. Choose your browser in Options → Sites Logins → Cookies for video sites, or use the Download video button over the video in your browser (or install PhantomJS on your PATH)."
+        }
     } else if lower.contains("sign in")
         || lower.contains("login")
         || lower.contains("private video")
@@ -1983,6 +1997,10 @@ mod tests {
             lookup_error("yt-dlp failed: Video unavailable", false, Some(&firefox)),
             "yt-dlp failed: Video unavailable"
         );
+        let phantom = "yt-dlp failed: [PornHub] 682d17a7c0288: PhantomJS not found, Please download it from https://phantomjs.org/download.html";
+        assert!(lookup_error(phantom, false, None).contains("Cookies for video sites"));
+        assert!(lookup_error(phantom, true, None).contains("even with your browser's cookies"));
+        assert!(lookup_error(phantom, false, Some(&firefox)).contains("Firefox"));
     }
 
     fn sub(code: &str, automatic: bool) -> SubChoice {

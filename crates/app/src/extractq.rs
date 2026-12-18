@@ -457,7 +457,7 @@ pub fn hatch_zip() -> Option<PathBuf> {
 const TEST_TRASH: &str = "MDM_TEST_TRASH_DIR";
 
 /// Move `files` to the Recycle Bin (the Trash), or into `MDM_TEST_TRASH_DIR` when a test set it.
-fn to_trash(files: &[PathBuf]) -> bool {
+pub(crate) fn to_trash(files: &[PathBuf]) -> bool {
     if let Some(dir) = std::env::var_os(TEST_TRASH).filter(|d| !d.is_empty()) {
         let dir = PathBuf::from(dir);
         return std::fs::create_dir_all(&dir).is_ok()

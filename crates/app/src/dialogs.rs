@@ -3333,6 +3333,8 @@ pub struct ConfirmDelete {
     pub remember: bool,
     /// Whether "Also delete the files from disk" is offered (false for Delete Completed).
     pub allow_files: bool,
+    /// Skip Recycle Bin / Trash and delete permanently.
+    pub permanent: bool,
 }
 
 impl ConfirmDelete {
@@ -3346,17 +3348,23 @@ impl ConfirmDelete {
             dont_show: false,
             remember: true,
             allow_files: true,
+            permanent: false,
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<(bool, bool)> {
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<(bool, bool, bool)> {
         let n = self.ids.len() as u64;
         let extra = grow_extra(ctx, "confirm-delete");
+        let perm_drop = if self.allow_files && self.files {
+            20.0
+        } else {
+            0.0
+        };
         question(
             ctx,
             "confirm-delete",
             "Confirm deletion of downloads",
-            [374.0, 146.0 + extra],
+            [374.0, 146.0 + extra + perm_drop],
             false,
             winui::LIGHT_BG(),
             |ui, o| {
@@ -3396,25 +3404,42 @@ it from Sedot Download Manager list of downloads?",
                     winui::paragraph(&p, o.x + 11.0, o.y + 21.0, &text, black, o.x + 362.0, 13.0);
                 grow_to(ui.ctx(), "confirm-delete", lines, 2);
                 let o = o + vec2(0.0, extra);
-                let files = if n == 1 {
-                    crate::i18n::t("Also delete the file from disk").to_owned()
-                } else {
-                    crate::i18n::fmt(
-                        // i18n: never shown for a single file
+                let files = match (cfg!(windows), n == 1) {
+                    (true, true) => crate::i18n::t("Also move the file to the Recycle Bin").to_owned(),
+                    (true, false) => crate::i18n::fmt(
                         &crate::i18n::tn(
                             n,
-                            "Also delete the {n} file from disk",
-                            "Also delete the {n} files from disk",
+                            "Also move the {n} file to the Recycle Bin",
+                            "Also move the {n} files to the Recycle Bin",
                         ),
                         &[("n", &crate::i18n::integer(n))],
-                    )
+                    ),
+                    (false, true) => crate::i18n::t("Also move the file to the Trash").to_owned(),
+                    (false, false) => crate::i18n::fmt(
+                        &crate::i18n::tn(
+                            n,
+                            "Also move the {n} file to the Trash",
+                            "Also move the {n} files to the Trash",
+                        ),
+                        &[("n", &crate::i18n::integer(n))],
+                    ),
                 };
                 if self.allow_files {
                     winui::checkbox_light(ui, o + vec2(24.0, 58.0), &mut self.files, &files, true);
+                    if self.files {
+                        // i18n: checkbox in Confirm deletion: delete the file permanently instead of moving it to the Recycle Bin / Trash
+                        winui::checkbox_light(
+                            ui,
+                            o + vec2(38.0, 78.0),
+                            &mut self.permanent,
+                            crate::i18n::mark("Delete permanently instead"),
+                            true,
+                        );
+                    }
                 }
                 let yes = winui::button_light(
                     ui,
-                    r(o, 94.0, 86.0, 73.0, 21.0),
+                    r(o, 94.0, 86.0 + perm_drop, 73.0, 21.0),
                     "Yes",
                     ButtonKind::Default,
                     false,
@@ -3422,7 +3447,7 @@ it from Sedot Download Manager list of downloads?",
                 .clicked();
                 let no = winui::button_light(
                     ui,
-                    r(o, 207.0, 86.0, 73.0, 21.0),
+                    r(o, 207.0, 86.0 + perm_drop, 73.0, 21.0),
                     "No",
                     ButtonKind::Normal,
                     false,
@@ -3430,7 +3455,7 @@ it from Sedot Download Manager list of downloads?",
                 .clicked();
                 winui::checkbox_light(
                     ui,
-                    o + vec2(24.0, 120.0),
+                    o + vec2(24.0, 120.0 + perm_drop),
                     &mut self.dont_show,
                     "Don't show this dialog again",
                     true,
@@ -3440,6 +3465,7 @@ it from Sedot Download Manager list of downloads?",
                 } else if yes || winui::enter_pressed(ui) {
                     Outcome::Done((
                         if self.allow_files { self.files } else { false },
+                        self.permanent,
                         self.dont_show,
                     ))
                 } else {

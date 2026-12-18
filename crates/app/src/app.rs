@@ -330,9 +330,11 @@ enum Cmd {
     Export {
         ef2: bool,
     },
+    ExportUnfinished,
     Import {
         ef2: bool,
     },
+    ImportUnfinished,
     /// Download again from the start (File menu, right-click), after asking.
     Redownload,
     /// Move the file or rename it (right-click, Ctrl+M).
@@ -411,6 +413,8 @@ enum Cmd {
     /// Right-click → Torrent (#39): read every piece again; ask the trackers again; add
     /// trackers (a window); copy its magnet link.
     TorrentRecheck,
+    TorrentRecheckProgress,
+    TorrentStopCheck,
     TorrentReannounce,
     /// Right-click → Torrent → Download in order, and its first and last pieces first (#39).
     TorrentInOrder,
@@ -1489,6 +1493,54 @@ pub(crate) fn find_primary_video_in_dir(dir: &std::path::Path) -> Option<std::pa
         }
     }
     largest.map(|(p, _)| p)
+}
+
+/// Find the playable file for an in-progress torrent or video (including HLS `.part` / `.fhls-*` streams).
+fn preview_target(i: &Item) -> Option<std::path::PathBuf> {
+    if i.dest.exists() {
+        return if i.dest.is_dir() {
+            find_primary_video_in_dir(&i.dest).or_else(|| Some(i.dest.clone()))
+        } else {
+            Some(i.dest.clone())
+        };
+    }
+    if i.video.is_none() {
+        return None;
+    }
+    let part = mdm_engine::naming::part_path(&i.dest);
+    if std::fs::metadata(&part).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Some(part);
+    }
+    let dir = i.dest.parent()?;
+    let stem = i.dest.file_stem()?.to_string_lossy().to_string();
+    let prefix = format!("{stem}.f");
+    let mut best: Option<(std::path::PathBuf, u64)> = None;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.starts_with(&prefix) {
+                continue;
+            }
+            let low = name.to_ascii_lowercase();
+            if [".json", ".state", ".ytdl", ".vtt", ".srt", ".ass", ".jpg", ".webp", ".png"]
+                .iter()
+                .any(|ext| low.ends_with(ext))
+            {
+                continue;
+            }
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if len > 0 && best.as_ref().is_none_or(|(_, max)| len > *max) {
+                best = Some((path, len));
+            }
+        }
+    }
+    best.map(|(p, _)| p)
 }
 
 /// Marks each file the engine starts writing as downloaded from the web (Mark-of-the-Web, macOS'
@@ -2595,7 +2647,7 @@ impl App {
                     // Cancelled: a file that finished meanwhile goes too, with its windows;
                     // beside the window, as Delete's (#423, #1170).
                     self.complete.retain(|c| c.id != id);
-                    self.remove_downloads(&[id], true);
+                    self.remove_downloads(&[id], true, !self.settings.delete_permanently);
                 }
                 Some((dest, start)) => {
                     // A restart under another name: the old files go beside the window (#423,
@@ -2905,6 +2957,7 @@ impl App {
                 && !self.torrent_host.busy(&hash)
                 && let Some(report) = self.torrent_resync.remove(&hash)
             {
+                t.clear_recheck_backup(&hash);
                 if report {
                     i.note(crate::i18n::fmt(
                         // i18n: event log entry after Recheck: {have} and {total} are sizes ("1.2 GB of 4 GB there")
@@ -4135,19 +4188,19 @@ impl App {
 
     /// Take a download off the list; its files stay.
     fn delete(&mut self, id: u64) {
-        self.remove_downloads(&[id], false);
+        self.remove_downloads(&[id], false, false);
     }
 
     /// Take downloads off the list (not while they run; see [`Self::take_off_list`]). When
     /// the selection goes with them, the row that comes after them is selected, as in Explorer,
     /// so Delete can be pressed again. With `files`, their files go too, together, beside the
     /// window (#1170).
-    fn remove_downloads(&mut self, ids: &[u64], files: bool) {
+    fn remove_downloads(&mut self, ids: &[u64], files: bool, to_trash: bool) {
         let before = self.shown_ids();
         self.extracts.forget(ids);
         let doomed = ids
             .iter()
-            .filter_map(|id| self.take_off_list(*id, files))
+            .filter_map(|id| self.take_off_list(*id, files, to_trash))
             .collect();
         self.deleter.delete(doomed);
         let after = self.shown_ids();
@@ -4182,14 +4235,35 @@ impl App {
     /// disk: a finished file, or the data so far (a torrent's files when its session runs, which
     /// the session deletes). No disk here: the files are handed back, for [`crate::deleter`],
     /// their place held from now on.
-    fn take_off_list(&mut self, id: u64, files: bool) -> Option<crate::deleter::Doomed> {
+    fn take_off_list(
+        &mut self,
+        id: u64,
+        files: bool,
+        to_trash: bool,
+    ) -> Option<crate::deleter::Doomed> {
         if !self.item(id).is_some_and(|i| i.live.is_none()) {
             return None;
         }
         self.release_link(id);
         let mut doomed = None;
         if let Some(spec) = self.item(id).and_then(|i| i.torrent.clone()) {
-            self.torrent_host.forget(&self.rt, &spec.hash, files);
+            self.torrent_host
+                .forget(&self.rt, &spec.hash, files && !to_trash);
+            if files
+                && to_trash
+                && let Some(i) = self.items.iter().find(|i| i.id == id)
+                && i.dest.exists()
+            {
+                doomed = Some(
+                    crate::deleter::Doomed::new(
+                        i.file_name.clone(),
+                        i.dest.clone(),
+                        true,
+                        None,
+                    )
+                    .to_trash(true),
+                );
+            }
         } else if files
             && let Some(i) = self.items.iter().find(|i| i.id == id)
             // A gallery's folder stays (it may hold other files; #58).
@@ -4200,12 +4274,15 @@ impl App {
             // is said if it can't go (open in a player); the row leaves the list all the same.
             let later = LeftoverSearch::of(&self.items, id, false)
                 .map(|s| Box::new(move || s.find()) as crate::deleter::Later);
-            doomed = Some(crate::deleter::Doomed::new(
-                i.file_name.clone(),
-                i.dest.clone(),
-                i.status == Status::Complete,
-                later,
-            ));
+            doomed = Some(
+                crate::deleter::Doomed::new(
+                    i.file_name.clone(),
+                    i.dest.clone(),
+                    i.status == Status::Complete,
+                    later,
+                )
+                .to_trash(to_trash),
+            );
         }
         self.items.retain(|i| i.id != id);
         for q in &mut self.queues {
@@ -4240,10 +4317,11 @@ impl App {
             );
             ask.remember = !shift && allow_files;
             ask.allow_files = allow_files;
+            ask.permanent = self.settings.delete_permanently;
             self.confirm_delete = Some(ask);
         } else {
             let ids: Vec<u64> = gone.into_iter().map(|i| i.id).collect();
-            self.remove_downloads(&ids, files);
+            self.remove_downloads(&ids, files, !self.settings.delete_permanently);
         }
     }
 
@@ -7133,7 +7211,11 @@ impl App {
                 }
                 _ if running => Some("running: pause it first"),
                 _ => {
-                    doomed.extend(self.take_off_list(id, action == "delete"));
+                    doomed.extend(self.take_off_list(
+                        id,
+                        action == "delete",
+                        !self.settings.delete_permanently,
+                    ));
                     None
                 }
             };
@@ -7497,6 +7579,10 @@ impl App {
         if !self.settings.show_progress {
             return;
         }
+        self.open_progress_window(id);
+    }
+
+    fn open_progress_window(&mut self, id: u64) {
         if let Some(p) = self.progress.iter_mut().find(|p| p.id == id) {
             p.hidden = false;
             dialogs::raise(
@@ -7511,6 +7597,43 @@ impl App {
                 egui::ViewportId::from_hash_of(("progress", id)),
             );
         }
+    }
+
+    fn stop_torrent_check(&mut self, id: u64) {
+        let Some(item) = self.item(id) else {
+            return;
+        };
+        let Some(spec) = item.torrent.as_ref() else {
+            return;
+        };
+        let hash = spec.hash.clone();
+        let folder = spec.folder.clone();
+        let files = spec.files.clone();
+        let was_live = item.live.is_some();
+        item.torrent_check = None;
+        self.torrent_resync.remove(&hash);
+        if was_live {
+            self.stop_by_hand(id);
+            if let Some(item) = self.item(id) {
+                item.live = None;
+                item.snap = None;
+                item.status = Status::Stopped;
+            }
+        }
+        if let Some(t) = self.torrent_host.get() {
+            self.rt.spawn(async move {
+                let bytes = crate::torrents::torrent_file(&hash)
+                    .and_then(|p| std::fs::read(p).ok());
+                let _ = t
+                    .stop_check(&hash, bytes.as_deref(), Some(&folder), files)
+                    .await;
+            });
+        }
+        if let Some(item) = self.item(id) {
+            // i18n: event log entry: a torrent's piece check was stopped by the user
+            item.note(crate::i18n::t("Checking stopped").to_owned());
+        }
+        self.dirty = true;
     }
 
     fn open_item(&mut self, id: u64) {
@@ -7758,23 +7881,34 @@ impl App {
                 }
             }
             Cmd::PlayMedia => {
+                let preview = target
+                    .and_then(|id| self.item(id))
+                    .as_deref()
+                    .and_then(preview_target);
                 if let Some(id) = target
                     && let Some(item) = self.item(id)
                     && item.torrent.is_some()
                 {
                     self.toggle_torrent_order(id, true);
                 }
-                if let Some(d) = dest {
-                    let target_file = if d.is_dir() {
-                        find_primary_video_in_dir(&d).unwrap_or(d)
+                if let Some(target_file) = preview.or(dest) {
+                    if cfg!(windows)
+                        && target_file
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("part"))
+                    {
+                        dialogs::open_download_with(&target_file, moved_away);
                     } else {
-                        d
-                    };
-                    dialogs::open_download(&target_file, moved_away);
+                        dialogs::open_download(&target_file, moved_away);
+                    }
                 }
             }
             Cmd::OpenWith => {
-                if let Some(d) = dest {
+                let preview = target
+                    .and_then(|id| self.item(id))
+                    .as_deref()
+                    .and_then(preview_target);
+                if let Some(d) = preview.or(dest) {
                     dialogs::open_download_with(&d, moved_away);
                 }
             }
@@ -7852,6 +7986,17 @@ impl App {
             Cmd::TorrentRecheck => {
                 if let Some(id) = target {
                     self.torrent_act(id, crate::torrents::Act::Recheck);
+                    self.show_progress_window(id);
+                }
+            }
+            Cmd::TorrentRecheckProgress => {
+                if let Some(id) = target {
+                    self.open_progress_window(id);
+                }
+            }
+            Cmd::TorrentStopCheck => {
+                if let Some(id) = target {
+                    self.stop_torrent_check(id);
                 }
             }
             Cmd::TorrentReannounce => {
@@ -7964,7 +8109,9 @@ impl App {
             }
             Cmd::ShowMain => self.show_window(ctx),
             Cmd::Export { ef2 } => self.export(ef2),
+            Cmd::ExportUnfinished => self.export_unfinished(),
             Cmd::Import { ef2 } => self.import(ef2),
+            Cmd::ImportUnfinished => self.import_unfinished(),
             Cmd::LinkGrabber => {
                 self.show_import(Vec::new(), String::new());
                 dialogs::raise(ctx, dialogs::dialog_viewport("grabber"));
@@ -8421,6 +8568,12 @@ impl App {
                             false,
                         ),
                         I("To &text file...", Cmd::Export { ef2: false }, true, false),
+                        I(
+                            "Unfinished &downloads...",
+                            Cmd::ExportUnfinished,
+                            self.items.iter().any(|i| i.status != Status::Complete),
+                            false,
+                        ),
                     ],
                 ),
                 // i18n: verb: load downloads from a file
@@ -8437,6 +8590,12 @@ impl App {
                         I(
                             "From &text file...",
                             Cmd::Import { ef2: false },
+                            true,
+                            false,
+                        ),
+                        I(
+                            "Unfinished &downloads...",
+                            Cmd::ImportUnfinished,
                             true,
                             false,
                         ),
@@ -8759,6 +8918,13 @@ impl App {
                 chosen == Api::OpenGl,
             ),
             choice,
+            // i18n: View → Draw with: software renderer (WARP / llvmpipe) for broken graphics drivers
+            Radio(
+                "Software",
+                Cmd::DrawWith(Api::Software),
+                true,
+                chosen == Api::Software,
+            ),
         ];
         let failed = renderer::gpu_failed().filter(|_| on);
         let active = renderer::active();
@@ -8770,7 +8936,9 @@ impl App {
         // The software renderer draws because no card here has a driver for the system's API:
         // one line says both (Windows, #847).
         let no_driver = no_driver_note.filter(|_| software && failed == Some(Why::NoAdapter));
-        if active.is_some_and(|a| a != chosen) || software {
+        let active_matches = (chosen == Api::Software && software)
+            || (chosen != Api::Software && active == Some(chosen));
+        if active.is_some() && (!active_matches || (software && chosen != Api::Software)) {
             items.push(Sep);
             let mut notes = Vec::new();
             // Since when, and when MDM tries it again (#1205).
@@ -9114,7 +9282,9 @@ impl App {
         });
         let torrent = it.and_then(|i| i.torrent.as_ref().map(|t| (i, t)));
         let can_preview = !done
-            && it.is_some_and(|i| i.dest.exists() && (i.torrent.is_some() || i.video.is_some()));
+            && it.is_some_and(|i| {
+                (i.torrent.is_some() || i.video.is_some()) && preview_target(i).is_some()
+            });
         let mut entries = vec![
             // i18n: verb: opens the downloaded file
             I("Open", Cmd::Open, done, false),
@@ -9201,51 +9371,62 @@ impl App {
                 .iter()
                 .position(|e| matches!(e, I(_, Cmd::VerifyChecksum, _, _)))
                 .map_or(entries.len(), |p| p + 1);
+            let checking = i.torrent_check.is_some()
+                || self.torrent_resync.contains_key(&spec.hash);
+            let torrent_items = vec![
+                // i18n: right-click → Torrent submenu: open the selected torrent's file list
+                I("Files...", Cmd::TorrentFiles, true, false),
+                Sep,
+                // i18n: right-click → Torrent: read every piece of the torrent's files again and check it
+                I(
+                    "Force recheck",
+                    Cmd::TorrentRecheck,
+                    !busy && !checking && i.status != Status::Queued,
+                    false,
+                ),
+                // i18n: right-click → Torrent: open the progress window while checking pieces
+                I(
+                    "Checking progress...",
+                    Cmd::TorrentRecheckProgress,
+                    checking,
+                    false,
+                ),
+                // i18n: right-click → Torrent: stop checking the torrent's pieces
+                I("Stop checking", Cmd::TorrentStopCheck, checking, false),
+                // i18n: right-click → Torrent: ask the torrent's trackers for peers again now
+                I("Reannounce", Cmd::TorrentReannounce, !busy && going, false),
+                I("Add trackers...", Cmd::TorrentAddTrackers, !busy, false),
+                Sep,
+                // i18n: right-click → Torrent, a choice with a check mark: download the torrent's files from their start, to watch a video while it downloads
+                I(
+                    "Download in order",
+                    Cmd::TorrentInOrder,
+                    true,
+                    spec.in_order,
+                ),
+                // i18n: right-click → Torrent, a choice with a check mark (with Download in order): each file's first and last pieces first, which a video player needs to start
+                I(
+                    "First and last pieces first",
+                    Cmd::TorrentEndsFirst,
+                    spec.in_order,
+                    spec.in_order && spec.ends_first,
+                ),
+                I(
+                    "Play video while downloading",
+                    Cmd::PlayMedia,
+                    can_preview,
+                    false,
+                ),
+                Sep,
+                I("Copy magnet link", Cmd::TorrentCopyMagnet, true, false),
+            ];
             entries.insert(
                 at,
                 Sub(
                     // i18n: right-click menu: the submenu of a torrent's own commands
                     "Torrent",
                     true,
-                    vec![
-                        // i18n: right-click → Torrent submenu: open the selected torrent's file list
-                        I("Files...", Cmd::TorrentFiles, true, false),
-                        Sep,
-                        // i18n: right-click → Torrent: read every piece of the torrent's files again and check it
-                        I(
-                            "Force recheck",
-                            Cmd::TorrentRecheck,
-                            !busy && i.status != Status::Queued,
-                            false,
-                        ),
-                        // i18n: right-click → Torrent: ask the torrent's trackers for peers again now
-                        I("Reannounce", Cmd::TorrentReannounce, !busy && going, false),
-                        I("Add trackers...", Cmd::TorrentAddTrackers, !busy, false),
-                        Sep,
-                        // i18n: right-click → Torrent, a choice with a check mark: download the torrent's files from their start, to watch a video while it downloads
-                        I(
-                            "Download in order",
-                            Cmd::TorrentInOrder,
-                            true,
-                            spec.in_order,
-                        ),
-                        // i18n: right-click → Torrent, a choice with a check mark (with Download in order): each file's first and last pieces first, which a video player needs to start
-                        I(
-                            "First and last pieces first",
-                            Cmd::TorrentEndsFirst,
-                            spec.in_order,
-                            spec.in_order && spec.ends_first,
-                        ),
-                        I(
-                            "Play video while downloading",
-                            Cmd::PlayMedia,
-                            can_preview,
-                            false,
-                        ),
-                        Sep,
-                        I("Copy magnet link", Cmd::TorrentCopyMagnet, true, false),
-                        I("Search torrents...", Cmd::TorrentSearch, true, false),
-                    ],
+                    torrent_items,
                 ),
             );
         }
@@ -10484,6 +10665,102 @@ impl App {
         }
     }
 
+    /// Tasks → Export → Unfinished downloads...: save unfinished items as JSON.
+    fn export_unfinished(&mut self) {
+        let title = crate::i18n::t("Export unfinished downloads").to_owned();
+        winui::start_pick(&self.ui_ctx, "app-export-unfinished", move || {
+            crate::winui::file_dialog(&title)
+                .add_filter("JSON", &["json"])
+                .set_file_name("unfinished-downloads.json")
+                .save_file()
+        });
+    }
+
+    fn export_unfinished_to(&mut self, path: &std::path::Path) {
+        let res = crate::transfer::export_unfinished(&self.items)
+            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()));
+        if let Err(e) = res {
+            self.notice = Some((
+                crate::i18n::mark("Export"),
+                crate::i18n::fmt(
+                    crate::i18n::t("The list could not be saved: {error}"),
+                    &[("error", &e)],
+                ),
+            ));
+        }
+    }
+
+    /// Tasks → Import → Unfinished downloads...: pick a JSON file exported by SDM.
+    fn import_unfinished(&mut self) {
+        let title = crate::i18n::t("Import unfinished downloads").to_owned();
+        winui::start_pick(&self.ui_ctx, "app-import-unfinished", move || {
+            crate::winui::file_dialog(&title)
+                .add_filter("JSON", &["json"])
+                .pick_file()
+        });
+    }
+
+    fn import_unfinished_from(&mut self, path: &std::path::Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.notice = Some((
+                    crate::i18n::mark("Import"),
+                    crate::i18n::fmt(
+                        crate::i18n::t("The file could not be read: {error}"),
+                        &[("error", &e.to_string())],
+                    ),
+                ));
+                return;
+            }
+        };
+        let loaded = match crate::transfer::import_unfinished(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                self.notice = Some((
+                    crate::i18n::mark("Import"),
+                    crate::i18n::fmt(
+                        crate::i18n::t("The file could not be imported: {error}"),
+                        &[("error", &e)],
+                    ),
+                ));
+                return;
+            }
+        };
+        let mut added = 0u64;
+        for mut item in loaded {
+            if item.status == Status::Complete {
+                continue;
+            }
+            if self
+                .items
+                .iter()
+                .any(|existing| existing.url == item.url && existing.dest == item.dest)
+            {
+                continue;
+            }
+            item.id = self.next_id;
+            self.next_id += 1;
+            item.live = None;
+            item.snap = None;
+            item.torrent_check = None;
+            item.status = Status::Stopped;
+            self.items.push(item);
+            added += 1;
+        }
+        if added > 0 {
+            self.dirty = true;
+        }
+        self.notice = Some((
+            crate::i18n::mark("Import"),
+            crate::i18n::tn(
+                added,
+                "{n} unfinished download imported",
+                "{n} unfinished downloads imported",
+            ),
+        ));
+    }
+
     /// The window's place and size, the Categories pane and the node shown, kept in the
     /// settings as they change (so they come back at the next start).
     fn remember_layout(&mut self, ctx: &egui::Context) {
@@ -10724,8 +11001,14 @@ impl App {
         if let Some(path) = winui::picked(ctx, "app-export-txt") {
             self.export_to(&path, false);
         }
+        if let Some(path) = winui::picked(ctx, "app-export-unfinished") {
+            self.export_unfinished_to(&path);
+        }
         if let Some(path) = winui::picked(ctx, "app-import") {
             self.import_file(&path);
+        }
+        if let Some(path) = winui::picked(ctx, "app-import-unfinished") {
+            self.import_unfinished_from(&path);
         }
         if let Some(path) = winui::picked(ctx, "app-theme-file") {
             self.add_theme_file(&path, ctx);
@@ -10850,6 +11133,11 @@ impl App {
         let known: std::collections::HashSet<String> =
             self.items.iter().map(|i| i.url.to_string()).collect();
         let (downloads, s) = (&self.downloads, &self.settings);
+        let queue_names: Vec<String> = self
+            .queues
+            .iter()
+            .map(|q| crate::i18n::t(&q.name).to_owned())
+            .collect();
         let grabber = self.grabber.get_or_insert_with(|| {
             crate::grabber::Grabber::new(
                 downloads.clone(),
@@ -10857,6 +11145,7 @@ impl App {
                 s.grabber_hide_pages,
                 s.extract_delete,
             )
+            .with_queues(queue_names)
         });
         grabber.add(found, source, |u| known.contains(u.as_str()));
     }
@@ -10866,7 +11155,8 @@ impl App {
     /// only queued, as IDM's import). A magnet link's torrent is added once its files are known
     /// (#709), with every file, in the package's folder when it has one. All of them are one
     /// group (#766): one summary when the last is done.
-    fn add_grabbed(&mut self, start: bool, packages: Vec<crate::grabber::Picked>) {
+    fn add_grabbed(&mut self, start: bool, queue: usize, packages: Vec<crate::grabber::Picked>) {
+        let q_idx = queue.min(self.queues.len().saturating_sub(1));
         // Package numbers after those in the list.
         let last = self
             .items
@@ -10929,7 +11219,7 @@ impl App {
                         i.name_from_url = true;
                     }
                 }
-                self.queues[0].items.push(id);
+                self.queues[q_idx].items.push(id);
                 added.push(id);
             }
         }
@@ -10949,7 +11239,7 @@ impl App {
             self.remote_torrents.push(crate::remote::Lookup {
                 slot,
                 category: None,
-                queue: (!start).then_some(0),
+                queue: (!start).then_some(q_idx),
                 from_magnet: true,
                 dir,
                 group,
@@ -11489,8 +11779,9 @@ impl App {
                 Outcome::Open => {}
                 Outcome::Closed => self.grabber = None,
                 Outcome::Done((start, packages)) => {
+                    let queue = d.queue;
                     self.grabber = None;
-                    self.add_grabbed(start, packages);
+                    self.add_grabbed(start, queue, packages);
                 }
             }
         }
@@ -11556,7 +11847,7 @@ impl App {
                             .filter(|i| i.category == cat && i.live.is_none())
                             .map(|i| i.id)
                             .collect();
-                        self.remove_downloads(&ids, false);
+                        self.remove_downloads(&ids, false, false);
                     }
                     crate::categories::delete(&mut self.settings, cat, &mut self.items);
                     let gone = Some(cat);
@@ -11653,13 +11944,14 @@ impl App {
             match d.show(ctx) {
                 Outcome::Open => {}
                 Outcome::Closed => self.confirm_delete = None,
-                Outcome::Done((files, dont_show)) => {
+                Outcome::Done((files, permanent, dont_show)) => {
                     let ids = std::mem::take(&mut d.ids);
                     let remember = d.remember;
                     self.confirm_delete = None;
-                    self.remove_downloads(&ids, files);
+                    self.remove_downloads(&ids, files, !permanent);
                     if remember {
                         self.settings.delete_files_too = files;
+                        self.settings.delete_permanently = permanent;
                     }
                     if dont_show {
                         self.settings.confirm_delete = false;
@@ -15123,7 +15415,7 @@ mod start_disk_tests {
             row(2, gone.clone(), Status::Complete),
         ]);
         let (held, _) = slow_deletes(&mut app, dir.path());
-        app.remove_downloads(&[2], true);
+        app.remove_downloads(&[2], true, false);
         let new = address("moved/a.bin");
         let at = Instant::now();
         app.apply_properties(crate::properties::Changes {

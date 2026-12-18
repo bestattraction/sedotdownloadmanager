@@ -258,6 +258,9 @@ pub struct Grabber {
     origins: std::collections::HashMap<Origin, usize>,
     /// `model::categories_changed` when the links' categories were worked out.
     categories: u64,
+    /// Available download queues and the chosen queue index.
+    queues: Vec<String>,
+    pub queue: usize,
 }
 
 impl Grabber {
@@ -280,7 +283,15 @@ impl Grabber {
             editing: false,
             origins: Default::default(),
             categories: crate::model::categories_changed(),
+            queues: Vec::new(),
+            queue: 0,
         }
+    }
+
+    /// Populate the queue dropdown in Link grabber.
+    pub fn with_queues(mut self, queues: Vec<String>) -> Self {
+        self.queues = queues;
+        self
     }
 
     /// More links, from `source` ("Links from the browser", a file's name): each in its
@@ -801,6 +812,19 @@ impl Grabber {
 
         self.package_box(ui, o);
 
+        if !self.queues.is_empty() {
+            let labels: Vec<&str> = self.queues.iter().map(String::as_str).collect();
+            if let Some(q) = winui::combo_light(
+                ui,
+                r(o, 11.0, BUTTONS_Y, 175.0, 21.0),
+                &labels,
+                self.queue.min(labels.len() - 1),
+                true,
+                "grabber-queue",
+            ) {
+                self.queue = q;
+            }
+        }
         let any = ticked > 0;
         let kind = |default: bool| match (any, default) {
             (false, _) => ButtonKind::Disabled,

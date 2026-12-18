@@ -682,7 +682,9 @@ impl Progress {
         // seen (minimized, or hidden in the tray where it isn't drawn at all, it waits).
         let minimized = ctx.input_for(vid, |i| i.viewport().minimized) == Some(true);
         let ppp = ctx.input_for(vid, |i| i.pixels_per_point);
-        if item.live.is_some()
+        if item.torrent_check.is_some() && !minimized {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else if item.live.is_some()
             && !minimized
             && let Some(every) = glide_frame(drawn.rate, item.size, ppp, self.main_shown)
         {
@@ -809,8 +811,11 @@ impl Progress {
         // The progress bar: IDM's green on the shared, themed track. After the last byte, while
         // the file is checked or a video joined (#736), it starts again in the accent colour and
         // shows how far that is.
+        let checking_frac = item
+            .torrent_check
+            .and_then(|(done, total)| (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0)));
         let bar = r(lower, 17.0, 180.0, 513.0, 16.0);
-        match finishing_fraction(snap) {
+        match finishing_fraction(snap).or(checking_frac) {
             Some(f) => winui::meter_in(&p, bar, f as f32, crate::theme::colors().accent),
             None => winui::meter(&p, bar, drawn.0 as f32),
         }

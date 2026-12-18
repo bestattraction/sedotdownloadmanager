@@ -63,6 +63,8 @@ pub enum Api {
     Vulkan,
     #[serde(rename = "metal")]
     Metal,
+    #[serde(rename = "software")]
+    Software,
 }
 
 impl Api {
@@ -73,6 +75,7 @@ impl Api {
             Api::Direct3D => "Direct3D 12",
             Api::Vulkan => "Vulkan",
             Api::Metal => "Metal",
+            Api::Software => "Software",
         }
     }
 
@@ -83,6 +86,7 @@ impl Api {
             Api::Direct3D => "direct3d",
             Api::Vulkan => "vulkan",
             Api::Metal => "metal",
+            Api::Software => "software",
         }
     }
 }
@@ -115,7 +119,7 @@ pub const DEFAULT: Api = if cfg!(all(windows, not(target_arch = "x86"))) {
 /// chosen, or another system's API was (a settings file brought from another computer).
 pub fn chosen(setting: Option<Api>) -> Api {
     setting
-        .filter(|&a| a == Api::OpenGl || Some(a) == GPU)
+        .filter(|&a| a == Api::OpenGl || (GPU.is_some() && a == Api::Software) || Some(a) == GPU)
         .unwrap_or(DEFAULT)
 }
 
@@ -348,6 +352,13 @@ pub fn plan(setting: Option<Api>, overridden: Option<&str>, known: Known) -> Pla
         // OpenGL last, even one that can't draw MDM: the windows always open.
         Some(a @ Attempt::Gpu(_)) => (vec![a, gl], Because::Override),
         Some(_) => (vec![gl, any], Because::Override),
+        None if chosen(setting) == Api::Software => {
+            if software_failed {
+                (vec![gl, any], Because::FailedBefore)
+            } else {
+                (vec![soft, gl], as_set)
+            }
+        }
         None if wants_gpu => {
             let mut ways = Vec::new();
             if !card_failed {
@@ -2511,6 +2522,7 @@ mod tests {
             [d3d, gl]
         );
         assert_eq!(plan(None, Some("warp"), NONE).attempts, [warp, gl]);
+        assert_eq!(plan(Some(Api::Software), None, NONE).attempts, [warp, gl]);
         // Another system's API asked for: the default (OpenGL on 32-bit Windows).
         let default = if DEFAULT == Api::Direct3D { d3d } else { gl };
         assert_eq!(plan(None, Some("vulkan"), NONE).attempts[0], default);

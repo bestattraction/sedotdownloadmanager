@@ -43,6 +43,8 @@ pub struct Doomed {
     clearing: Option<naming::Clearing>,
     /// Files never deleted with it: other downloads' places (letter case aside).
     spare: Vec<PathBuf>,
+    /// Move the finished file to the Recycle Bin / Trash instead of permanent removal.
+    trash: bool,
 }
 
 impl Doomed {
@@ -57,6 +59,7 @@ impl Doomed {
             hold,
             clearing: None,
             spare: Vec::new(),
+            trash: false,
         }
     }
 
@@ -75,7 +78,14 @@ impl Doomed {
             hold: None,
             clearing,
             spare: Vec::new(),
+            trash: false,
         }
+    }
+
+    /// Move the finished file to the Recycle Bin / Trash when `trash` is true.
+    pub fn to_trash(mut self, trash: bool) -> Doomed {
+        self.trash = trash;
+        self
     }
 
     /// These files stay, whatever else goes: other downloads' places.
@@ -129,7 +139,11 @@ const LET_GO: Duration = Duration::from_secs(2);
 /// finished file, last, so its name stays taken on the disk as long as anything of it is there.
 /// A file already gone is no failure, and only the finished file's are told: the rest is the
 /// download's own working data.
-fn delete_one(mut d: Doomed, remove: &dyn Fn(&Path) -> io::Result<()>) -> Option<Failure> {
+fn delete_one(
+    mut d: Doomed,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> Option<Failure> {
     let hold = d.hold.take().or_else(|| {
         let until = Instant::now() + LET_GO;
         loop {
@@ -153,12 +167,15 @@ fn delete_one(mut d: Doomed, remove: &dyn Fn(&Path) -> io::Result<()>) -> Option
     for f in working {
         let _ = remove(&f);
     }
-    let failed = finished.and_then(|f| match remove(&f) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Some(Failure {
-            name: std::mem::take(&mut d.name),
-            error: e.to_string(),
-        }),
-        _ => None,
+    let failed = finished.and_then(|f| {
+        let res = if d.trash { trash(&f) } else { remove(&f) };
+        match res {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Some(Failure {
+                name: std::mem::take(&mut d.name),
+                error: e.to_string(),
+            }),
+            _ => None,
+        }
     });
     // Its place let go first, then the downloads waiting in its folder go on: the one that
     // starts there finds its name free.
@@ -168,10 +185,14 @@ fn delete_one(mut d: Doomed, remove: &dyn Fn(&Path) -> io::Result<()>) -> Option
 }
 
 /// A batch, in order; the finished files that couldn't go.
-fn delete_batch(batch: Vec<Doomed>, remove: &dyn Fn(&Path) -> io::Result<()>) -> Vec<Failure> {
+fn delete_batch(
+    batch: Vec<Doomed>,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> Vec<Failure> {
     batch
         .into_iter()
-        .filter_map(|d| delete_one(d, remove))
+        .filter_map(|d| delete_one(d, remove, trash))
         .collect()
 }
 
@@ -212,6 +233,7 @@ pub struct Deleter {
     /// None when no thread could be made: then each batch goes on the caller's.
     tx: Option<mpsc::Sender<Work>>,
     remove: Arc<Remove>,
+    trash: Arc<Remove>,
     report: Arc<dyn Fn(Vec<Failure>) + Send + Sync>,
     pending: Arc<(Mutex<usize>, Condvar)>,
 }
@@ -220,8 +242,18 @@ impl Deleter {
     /// Deleting from the disk; a batch's failures told in the main window's notice
     /// (`dialogs::tell`), which `wake` has drawn.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Deleter {
-        Deleter::with(
+        Deleter::with_trash(
             |p| std::fs::remove_file(p),
+            |p| {
+                if !p.exists() {
+                    return Ok(());
+                }
+                if crate::extractq::to_trash(&[p.to_path_buf()]) {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("could not move to Trash"))
+                }
+            },
             move |failures| {
                 if let Some(text) = failures_text(&failures) {
                     crate::dialogs::tell(crate::i18n::mark("Delete"), text);
@@ -236,14 +268,35 @@ impl Deleter {
         remove: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
         report: impl Fn(Vec<Failure>) + Send + Sync + 'static,
     ) -> Deleter {
-        let remove: Arc<Remove> = Arc::new(remove);
-        let report: Arc<dyn Fn(Vec<Failure>) + Send + Sync> = Arc::new(report);
+        let remove = Arc::new(remove);
+        let trash = remove.clone();
+        Self::with_arc(remove, trash, Arc::new(report))
+    }
+
+    fn with_trash(
+        remove: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+        trash: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+        report: impl Fn(Vec<Failure>) + Send + Sync + 'static,
+    ) -> Deleter {
+        Self::with_arc(Arc::new(remove), Arc::new(trash), Arc::new(report))
+    }
+
+    fn with_arc(
+        remove: Arc<Remove>,
+        trash: Arc<Remove>,
+        report: Arc<dyn Fn(Vec<Failure>) + Send + Sync>,
+    ) -> Deleter {
         let pending: Arc<(Mutex<usize>, Condvar)> = Arc::default();
         let (tx, rx) = mpsc::channel::<Work>();
         let spawned = std::thread::Builder::new()
             .name("delete files".into())
             .spawn({
-                let (remove, report, pending) = (remove.clone(), report.clone(), pending.clone());
+                let (remove, trash, report, pending) = (
+                    remove.clone(),
+                    trash.clone(),
+                    report.clone(),
+                    pending.clone(),
+                );
                 move || {
                     for work in rx {
                         let batch = match work {
@@ -265,7 +318,7 @@ impl Deleter {
                             }
                         };
                         let (many, began) = (batch.len(), Instant::now());
-                        let failures = delete_batch(batch, &*remove);
+                        let failures = delete_batch(batch, &*remove, &*trash);
                         // What a disk held, for a report's log.
                         if began.elapsed() >= Duration::from_secs(1) {
                             tracing::info!(
@@ -293,6 +346,7 @@ impl Deleter {
         Deleter {
             tx,
             remove,
+            trash,
             report,
             pending,
         }
@@ -312,7 +366,7 @@ impl Deleter {
             },
             None => batch,
         };
-        let failures = delete_batch(batch, &*self.remove);
+        let failures = delete_batch(batch, &*self.remove, &*self.trash);
         if !failures.is_empty() {
             (self.report)(failures);
         }

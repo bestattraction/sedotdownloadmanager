@@ -141,6 +141,22 @@ pub fn export_text(items: &[Item]) -> String {
     items.iter().map(|i| format!("{}\r\n", i.url)).collect()
 }
 
+/// Unfinished downloads (`status != Status::Complete`) serialized as JSON so they can be
+/// exported and restored directly into the Unfinished list.
+pub fn export_unfinished(items: &[Item]) -> Result<String, String> {
+    let unfinished: Vec<&Item> = items
+        .iter()
+        .filter(|i| i.status != crate::model::Status::Complete)
+        .collect();
+    serde_json::to_string_pretty(&unfinished).map_err(|e| e.to_string())
+}
+
+/// Read unfinished downloads previously exported by [`export_unfinished`].
+pub fn import_unfinished(text: &str) -> Result<Vec<Item>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str::<Vec<Item>>(text).map_err(|e| e.to_string())
+}
+
 /// IDM's export format.
 pub fn export_ef2(items: &[Item]) -> String {
     let mut out = String::new();

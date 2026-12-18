@@ -5,6 +5,32 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.6.22] - 2026-12-18
+
+### Added
+- **Recycle Bin / Trash on Delete**:
+  - Deleting downloads with files now sends finished files to the Recycle Bin / Trash by default, with a **"Delete permanently instead"** checkbox in the confirmation dialog.
+- **Export & Import Unfinished Downloads**:
+  - Added **Tasks → Export → Unfinished downloads...** and **Tasks → Import → Unfinished downloads...** (JSON) to back up and restore unfinished downloads directly.
+- **View → Draw with → Software**:
+  - Added a manual **Software** renderer option in **View → Draw with** for broken or unstable graphics drivers.
+- **Link Grabber Queue Picker**:
+  - Added a queue selector dropdown in **Link grabber** so both web links and magnet links are sent to the chosen queue.
+- **HLS Video Preview While Downloading**:
+  - Enabled **Play / Preview video** and **Open with...** for in-progress HLS/video `.part` and `.fhls-*` stream files.
+- **Torrent Recheck Progress & Stop Checking**:
+  - Added **Checking progress...** and **Stop checking** under the **Torrent >** submenu, with `.bitv` piece-bitmap backup/restore so resuming after **Stop checking** continues downloading without a full recheck.
+- **Direct Architecture Update URLs & GitHub Docs**:
+  - **Download** in the Check for updates dialog now opens the direct asset URL matching the user's architecture (`x64`, `arm64`, or `x86`).
+  - Rebranded `docs/*.md` to **Sedot Download Manager (SDM)** and pointed Help links to GitHub `docs/*.md`.
+
+### Fixed
+- **Context Menu & Tray Freeze Guard**:
+  - Removed the duplicate **Search torrents...** entry from the **Torrent >** submenu.
+  - Prevented false freeze crash reports when the Windows tray context menu stays open on the UI thread, and updated the crash report header to **Sedot Download Manager crash report**.
+- **Clearer PhantomJS Error Guidance**:
+  - Added plain-language guidance in video lookup when `yt-dlp` encounters a JS bot challenge (`PhantomJS not found`).
+
 ## [0.6.21] - 2026-12-12
 
 ### Added

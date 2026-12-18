@@ -50,6 +50,37 @@ fn asset_on(
         .find(|n| has(n))
 }
 
+/// Direct download URL for the release file matching `install` and this build's processor
+/// (`Arch::THIS`), falling back to the installer asset when `install` has none (e.g. source build).
+pub fn download_url_for(
+    install: Install,
+    version: &str,
+    assets: &[(String, String)],
+) -> Option<String> {
+    download_url_on(install, Arch::THIS, version, assets)
+}
+
+fn download_url_on(
+    install: Install,
+    arch: Option<Arch>,
+    version: &str,
+    assets: &[(String, String)],
+) -> Option<String> {
+    let find_for = |kind: Install| {
+        kind.assets_on(arch, version).into_iter().find_map(|n| {
+            assets
+                .iter()
+                .find(|(name, _)| *name == n)
+                .map(|(_, url)| url.clone())
+        })
+    };
+    find_for(install).or_else(|| {
+        (install != Install::Installer)
+            .then(|| find_for(Install::Installer))
+            .flatten()
+    })
+}
+
 /// Where update files are kept until the next start.
 fn folder() -> Option<PathBuf> {
     mdm_ipc::data_dir().map(|d| d.join("updates"))
@@ -422,6 +453,18 @@ mod tests {
             .collect();
         assert_eq!(asset_on(Install::Installer, arm, "1.0.0", &x64_only), None);
         assert_eq!(asset_on(Install::AppImage, arm, "1.0.0", &x64_only), None);
+        assert_eq!(
+            download_url_on(Install::Installer, X64, "1.0.0", &x64_only).as_deref(),
+            Some("https://x/SedotDownloadManager-1.0.0-setup.exe")
+        );
+        assert_eq!(
+            download_url_on(Install::Source, arm, "1.0.0", &assets).as_deref(),
+            Some("https://x/SedotDownloadManager-1.0.0-setup-arm64.exe")
+        );
+        assert_eq!(
+            download_url_on(Install::Installer, arm, "1.0.0", &x64_only),
+            None
+        );
         // This build asks for its own processor's.
         assert_eq!(
             asset_for(Install::Installer, "1.0.0", &assets),

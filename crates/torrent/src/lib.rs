@@ -1159,7 +1159,13 @@ impl Torrents {
         let map = self
             .session_dir
             .join(format!("{}.bitv", hash.to_ascii_lowercase()));
+        let bak = self
+            .session_dir
+            .join(format!("{}.bitv.bak", hash.to_ascii_lowercase()));
         let kept = if recheck {
+            if let Ok(bits) = std::fs::read(&map) {
+                let _ = std::fs::write(&bak, bits);
+            }
             None
         } else {
             std::fs::read(&map).ok()
@@ -1214,6 +1220,65 @@ impl Torrents {
             .map_err(engine);
         self.refresh(hash);
         res
+    }
+
+    /// Stop an ongoing recheck without losing the pre-recheck piece bitmap if one was backed up.
+    pub async fn stop_check(
+        &self,
+        hash: &str,
+        torrent: Option<&[u8]>,
+        folder: Option<&Path>,
+        files: Option<Vec<usize>>,
+    ) -> Result<(), TorrentError> {
+        let tid = id(hash)?;
+        let (h_folder, h_files, limits, order) = if let Some(h) = self.session.get(tid) {
+            let folder = self
+                .api
+                .api_torrent_details(tid)
+                .ok()
+                .map(|d| PathBuf::from(d.output_folder));
+            (folder, h.only_files(), self.torrent_limits(hash), Some(h.piece_order()))
+        } else {
+            (None, None, None, None)
+        };
+        let _ = self.session.delete(tid, false).await;
+
+        let map = self
+            .session_dir
+            .join(format!("{}.bitv", hash.to_ascii_lowercase()));
+        let bak = self
+            .session_dir
+            .join(format!("{}.bitv.bak", hash.to_ascii_lowercase()));
+        if let Ok(bits) = std::fs::read(&bak) {
+            for _ in 0..50 {
+                if std::fs::remove_file(&map).is_ok() || !map.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let _ = std::fs::write(&map, bits);
+            let _ = std::fs::remove_file(&bak);
+            if let (Some(bytes), Some(dir)) = (torrent, h_folder.as_deref().or(folder)) {
+                let chosen = h_files.or(files);
+                self.add(bytes, dir, chosen, Vec::new(), true).await?;
+                if let Some((down, up)) = limits {
+                    let _ = self.set_torrent_limits(hash, down, up);
+                }
+                if let Some(ord) = order {
+                    let _ = self.set_order(hash, ord);
+                }
+            }
+        }
+        self.refresh(hash);
+        Ok(())
+    }
+
+    /// Remove any temporary piece-bitmap backup after a recheck finishes.
+    pub fn clear_recheck_backup(&self, hash: &str) {
+        let bak = self
+            .session_dir
+            .join(format!("{}.bitv.bak", hash.to_ascii_lowercase()));
+        let _ = std::fs::remove_file(bak);
     }
 
     /// Detach a torrent from the session before renaming its folder on disk, preserving its

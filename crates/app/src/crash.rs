@@ -96,6 +96,9 @@ static UI_THREAD: OnceLock<u32> = OnceLock::new();
 static SYSTEM_DIALOGS: AtomicUsize = AtomicUsize::new(0);
 /// When the last system dialog closed (ms since EPOCH, + 1); 0 before any closed.
 static DIALOG_CLOSED: AtomicU64 = AtomicU64::new(0);
+/// System dialogs / modal Win32 menus running on the window thread itself (e.g. tray ContextMenu).
+static UI_SYSTEM_DIALOGS: AtomicUsize = AtomicUsize::new(0);
+static UI_DIALOG_CLOSED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a system dialog runs on the window thread. macOS's Open and Save panels do: rfd hands
 /// them to the main thread, the window's, whatever thread asks for one, and AppKit runs them
@@ -367,24 +370,49 @@ pub fn asked() {
     ASKED.store(now_ms() + 1, Ordering::Release);
 }
 
+fn on_ui_thread() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
+    let Some(&ui) = UI_THREAD.get() else {
+        return false;
+    };
+    #[cfg(windows)]
+    return ui != 0 && ui == crate::win32::thread_id();
+    #[cfg(unix)]
+    return ui != 0 && ui == crate::unix::thread_id();
+    #[cfg(not(any(windows, unix)))]
+    false
+}
+
 /// Runs `dialog`, which shows a system Open, Save or folder dialog and waits for its answer
 /// (winui::start_pick, on a thread of its own): while it runs, the time the window thread spends
-/// in that dialog isn't a freeze ([`DIALOG_ON_WINDOW_THREAD`]: macOS runs it there). Logged as it
-/// opens and closes, on every system; counted as closed however `dialog` ends, a panic too.
+/// in that dialog isn't a freeze ([`DIALOG_ON_WINDOW_THREAD`]: macOS runs it there, or Win32
+/// tray ContextMenu on the window thread). Logged as it opens and closes, on every system;
+/// counted as closed however `dialog` ends, a panic too.
 pub fn system_dialog<T>(dialog: impl FnOnce() -> T) -> T {
     /// Counts the dialog closed as it goes, unwinding or not.
-    struct Open;
+    struct Open(bool);
     impl Drop for Open {
         fn drop(&mut self) {
             // The close's time first: a watchdog that sees no dialog open sees when it closed.
-            DIALOG_CLOSED.store(now_ms() + 1, Ordering::Release);
+            let at = now_ms() + 1;
+            if self.0 {
+                UI_DIALOG_CLOSED.store(at, Ordering::Release);
+                UI_SYSTEM_DIALOGS.fetch_sub(1, Ordering::AcqRel);
+            }
+            DIALOG_CLOSED.store(at, Ordering::Release);
             SYSTEM_DIALOGS.fetch_sub(1, Ordering::AcqRel);
             tracing::info!("system dialog closed");
         }
     }
+    let on_ui = on_ui_thread();
+    if on_ui {
+        UI_SYSTEM_DIALOGS.fetch_add(1, Ordering::AcqRel);
+    }
     SYSTEM_DIALOGS.fetch_add(1, Ordering::AcqRel);
     tracing::info!("a system dialog is open");
-    let _open = Open;
+    let _open = Open(on_ui);
     dialog()
 }
 
@@ -704,7 +732,14 @@ fn watchdog(at_login: bool) {
             "UI"
         };
         let (open, closed) = dialogs_now();
-        let Some(from) = dialog_from(start - 1, open, closed, DIALOG_ON_WINDOW_THREAD) else {
+        let ui_open = UI_SYSTEM_DIALOGS.load(Ordering::Acquire) > 0;
+        let ui_closed = UI_DIALOG_CLOSED.load(Ordering::Acquire).saturating_sub(1);
+        let Some(from) = dialog_from(
+            start - 1,
+            open || ui_open,
+            closed.max(ui_closed),
+            DIALOG_ON_WINDOW_THREAD || ui_open || ui_closed >= start - 1,
+        ) else {
             // A system dialog runs on the window thread: the window waits for the person.
             let held = now.saturating_sub(start - 1);
             if noted_dialog != start && held >= freeze_after {
