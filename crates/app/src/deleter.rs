@@ -83,6 +83,7 @@ impl Doomed {
     }
 
     /// Move the finished file to the Recycle Bin / Trash when `trash` is true.
+    #[allow(clippy::wrong_self_convention)]
     pub fn to_trash(mut self, trash: bool) -> Doomed {
         self.trash = trash;
         self
@@ -264,6 +265,7 @@ impl Deleter {
     }
 
     /// [`Deleter::new`] with its own way to delete a file and to say what failed (tests).
+    #[cfg(test)]
     pub(crate) fn with(
         remove: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
         report: impl Fn(Vec<Failure>) + Send + Sync + 'static,

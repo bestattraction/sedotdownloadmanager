@@ -1123,7 +1123,12 @@ fn size_after(
 
 /// For torrents, librqbit's snapshot is authoritative once metadata/size is known: checking
 /// progress or changing selected files (`only_files`) can lower `done` below a previous peak.
-fn downloaded_after(is_torrent: bool, server_size: Option<u64>, current: u64, snapshot: u64) -> u64 {
+fn downloaded_after(
+    is_torrent: bool,
+    server_size: Option<u64>,
+    current: u64,
+    snapshot: u64,
+) -> u64 {
     if is_torrent {
         if server_size.is_some() {
             snapshot
@@ -1286,8 +1291,12 @@ impl Item {
             live.addressed = true;
             self.file_url = Some(s.url.clone());
         }
-        self.downloaded =
-            downloaded_after(self.torrent.is_some(), s.size, self.downloaded, s.downloaded);
+        self.downloaded = downloaded_after(
+            self.torrent.is_some(),
+            s.size,
+            self.downloaded,
+            s.downloaded,
+        );
         self.size = size_after(s.state, s.size, self.downloaded, self.size);
         self.resumable = s.resumable.or(self.resumable);
         if let Some(f) = &s.file {
@@ -2785,18 +2794,9 @@ mod limit_tests {
             62_914_560
         );
         // While starting/probing (`server_size` is None), keep the last known `downloaded`.
-        assert_eq!(
-            downloaded_after(true, None, 62_914_560, 0),
-            62_914_560
-        );
+        assert_eq!(downloaded_after(true, None, 62_914_560, 0), 62_914_560);
         // Non-torrent downloads keep the monotonic high-water mark.
-        assert_eq!(
-            downloaded_after(false, Some(1000), 800, 200),
-            800
-        );
-        assert_eq!(
-            downloaded_after(false, Some(1000), 800, 900),
-            900
-        );
+        assert_eq!(downloaded_after(false, Some(1000), 800, 200), 800);
+        assert_eq!(downloaded_after(false, Some(1000), 800, 900), 900);
     }
 }

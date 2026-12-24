@@ -623,12 +623,9 @@ impl Updates {
                         .clicked()
                         || enter
                     {
-                        let url = crate::update::download_url_for(
-                            install,
-                            &rel.version,
-                            &rel.assets,
-                        )
-                        .unwrap_or_else(|| rel.page.clone());
+                        let url =
+                            crate::update::download_url_for(install, &rel.version, &rel.assets)
+                                .unwrap_or_else(|| rel.page.clone());
                         crate::launch::open(&url);
                         return Outcome::Done(false);
                     }

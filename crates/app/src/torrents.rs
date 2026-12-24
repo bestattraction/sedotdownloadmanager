@@ -376,8 +376,7 @@ pub async fn update_public_trackers_now() -> Result<usize, String> {
     let mut append_content = |text: String| {
         for line in text.lines() {
             let trimmed = line.trim();
-            if !trimmed.is_empty() && !trimmed.starts_with('#') && seen.insert(trimmed.to_owned())
-            {
+            if !trimmed.is_empty() && !trimmed.starts_with('#') && seen.insert(trimmed.to_owned()) {
                 combined.push(trimmed.to_owned());
             }
         }
@@ -1624,7 +1623,10 @@ mod tests {
         let saved = serde_json::to_value(&t).unwrap();
         assert!(saved.get("peers").is_none(), "the count isn't written");
         assert!(saved.get("up_speed").is_none(), "the rate isn't written");
-        assert!(saved.get("down_speed").is_none(), "the down rate isn't written");
+        assert!(
+            saved.get("down_speed").is_none(),
+            "the down rate isn't written"
+        );
         let mut with_old = saved.clone();
         with_old["peers"] = 9.into();
         with_old["seeders"] = 9.into();

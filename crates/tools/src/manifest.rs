@@ -723,7 +723,10 @@ async fn fetch_within(
 
 fn is_native_page(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).unwrap_or(&host);
+    let host = host
+        .strip_prefix("www.")
+        .or_else(|| host.strip_prefix("m."))
+        .unwrap_or(&host);
     matches!(host, "pornhub.com" | "xvideos.com" | "xnxx.com")
 }
 
@@ -741,10 +744,13 @@ fn extract_pornhub(html: &str) -> Option<(Option<String>, Option<f64>, Url)> {
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let duration = val.get("video_duration").and_then(|v| {
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-    }).filter(|&d| d.is_finite() && d >= 1.0);
+    let duration = val
+        .get("video_duration")
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        })
+        .filter(|&d| d.is_finite() && d >= 1.0);
     let defs = val.get("mediaDefinitions")?.as_array()?;
     // Prefer the HLS master playlist (often has quality as an array or defaultQuality: true).
     let mut best_url: Option<Url> = None;
@@ -759,8 +765,8 @@ fn extract_pornhub(html: &str) -> Option<(Option<String>, Option<f64>, Url)> {
         else {
             continue;
         };
-        let is_master = def.get("quality").is_some_and(|q| q.is_array())
-            || u.path().contains("master.m3u8");
+        let is_master =
+            def.get("quality").is_some_and(|q| q.is_array()) || u.path().contains("master.m3u8");
         if is_master {
             return Some((title, duration, u));
         }

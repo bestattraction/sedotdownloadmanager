@@ -1237,7 +1237,12 @@ impl Torrents {
                 .api_torrent_details(tid)
                 .ok()
                 .map(|d| PathBuf::from(d.output_folder));
-            (folder, h.only_files(), self.torrent_limits(hash), Some(h.piece_order()))
+            (
+                folder,
+                h.only_files(),
+                self.torrent_limits(hash),
+                Some(h.piece_order()),
+            )
         } else {
             (None, None, None, None)
         };

@@ -283,11 +283,11 @@ impl VideoDialog {
             ..Self::blank(folder)
         };
         d.set_video(picked.video);
-        if let Some((_, choices)) = &d.video {
-            if let Some(pos) = choices.iter().position(|c| c.selector == target_selector) {
-                d.chosen = pos;
-                d.name_from_choice();
-            }
+        if let Some((_, choices)) = &d.video
+            && let Some(pos) = choices.iter().position(|c| c.selector == target_selector)
+        {
+            d.chosen = pos;
+            d.name_from_choice();
         }
         d
     }
@@ -609,7 +609,11 @@ impl VideoDialog {
             context,
             subs: subs_for_choice(c, &chosen),
             remember: (!self.subs.is_empty()).then_some(chosen),
-            preloaded: self.preloaded.as_ref().filter(|p| p.selector == c.selector).cloned(),
+            preloaded: self
+                .preloaded
+                .as_ref()
+                .filter(|p| p.selector == c.selector)
+                .cloned(),
             named,
         }))
     }
@@ -1095,14 +1099,16 @@ impl VideoDialog {
         {
             self.folders_open = !self.folders_open;
         }
-        let at = self
-            .folders
-            .iter()
-            .position(|f| crate::dialogs::resolve_path(f).as_path() == crate::dialogs::resolve_path(&self.folder).as_path());
+        let at = self.folders.iter().position(|f| {
+            crate::dialogs::resolve_path(f).as_path()
+                == crate::dialogs::resolve_path(&self.folder).as_path()
+        });
         if !self.folders_open
             && let Some(i) = winui::history_keys(ui, &save, self.folders.len(), at)
         {
-            self.folder = crate::dialogs::resolve_path(&self.folders[i]).display().to_string();
+            self.folder = crate::dialogs::resolve_path(&self.folders[i])
+                .display()
+                .to_string();
         }
         winui::keep_edit_keys(ui, &save, self.folders_open);
         let folders_were_open = self.folders_open;
@@ -1248,7 +1254,9 @@ impl VideoDialog {
                 crate::i18n::t("No folders yet"),
                 &mut self.folders_open,
             ) {
-                self.folder = crate::dialogs::resolve_path(&self.folders[i]).display().to_string();
+                self.folder = crate::dialogs::resolve_path(&self.folders[i])
+                    .display()
+                    .to_string();
             }
         }
 
@@ -1263,7 +1271,9 @@ impl VideoDialog {
         .clicked();
         // Escape answers the playlist's question first, when it's asked.
         let asking = self.list.as_ref().is_some_and(|l| l.asking());
-        if cancel || (winui::escape_pressed(ui) && !asking && !category_was_open && !folders_were_open) {
+        if cancel
+            || (winui::escape_pressed(ui) && !asking && !category_was_open && !folders_were_open)
+        {
             return Outcome::Closed;
         }
         if ready && (now || later) {

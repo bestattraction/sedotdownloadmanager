@@ -1066,7 +1066,10 @@ impl Scheduler {
             );
         }
         // The rows: the shared row list under the header (its frame on the list's).
-        let body = Rect::from_min_max(o + vec2(230.0, 108.0), o + vec2(624.0 + dw, 375.0 + DY + dh));
+        let body = Rect::from_min_max(
+            o + vec2(230.0, 108.0),
+            o + vec2(624.0 + dw, 375.0 + DY + dh),
+        );
         let ids = self.queues[self.selected].items.clone();
         // Looked up once a frame (a long queue in a long list was slow to draw).
         let by_id: std::collections::HashMap<u64, &Item> =

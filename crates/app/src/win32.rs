@@ -576,7 +576,7 @@ unsafe fn above_others(hwnd: HWND) {
 /// If `owner` is None or 0, the window has no owner and operates as an independent top-level window.
 pub fn set_window_owner(hwnd: isize, owner: Option<isize>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, IsWindow, GWL_EXSTYLE, GWLP_HWNDPARENT, WS_EX_APPWINDOW,
+        GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, IsWindow, WS_EX_APPWINDOW,
     };
     let hwnd = hwnd as HWND;
     if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
@@ -1491,11 +1491,7 @@ unsafe extern "system" fn caption_less_proc(
             let s = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
             match wparam as i32 {
                 GWL_STYLE => {
-                    s.styleNew = applied_style(
-                        s.styleNew,
-                        kind,
-                        animating(hwnd) || fading(hwnd),
-                    );
+                    s.styleNew = applied_style(s.styleNew, kind, animating(hwnd) || fading(hwnd));
                 }
                 GWL_EXSTYLE => s.styleNew = drawn_ex_style(s.styleNew),
                 _ => {}
@@ -1622,11 +1618,12 @@ unsafe extern "system" fn caption_less_proc(
         // Activation changes repaint the non-client area: with lParam -1 the system skips that.
         WM_NCACTIVATE => return unsafe { DefSubclassProc(hwnd, msg, wparam, -1) },
         windows_sys::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND if wparam != 0 => {
-            use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC};
+            use windows_sys::Win32::Graphics::Gdi::{
+                CreateSolidBrush, DeleteObject, FillRect, HDC,
+            };
             use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
             let bg = crate::winui::BG();
-            let colorref =
-                (u32::from(bg.b()) << 16) | (u32::from(bg.g()) << 8) | u32::from(bg.r());
+            let colorref = (u32::from(bg.b()) << 16) | (u32::from(bg.g()) << 8) | u32::from(bg.r());
             // SAFETY: our own window and valid HDC in wparam; brush is deleted immediately.
             unsafe {
                 let mut rc: RECT = zeroed();
@@ -2092,7 +2089,8 @@ mod caption_less_tests {
                     for change in [SWP_HIDEWINDOW, SWP_SHOWWINDOW, 0] {
                         let mut pos: WINDOWPOS = zeroed();
                         pos.hwnd = hwnd;
-                        pos.flags = change | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                        pos.flags =
+                            change | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                         let lp = &mut pos as *mut WINDOWPOS as LPARAM;
                         SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, lp);
                         let during = if change == SWP_HIDEWINDOW {
@@ -3042,7 +3040,7 @@ mod popup_style_tests {
     #[test]
     fn hide_menu_popups_does_not_hide_untracked_menus() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, IsWindowVisible, ShowWindow, SW_SHOW,
+            CreateWindowExW, DestroyWindow, IsWindowVisible, SW_SHOW, ShowWindow,
         };
         let title_tracked = format!("mdm tracked menu {}", std::process::id());
         let wide_tracked: Vec<u16> = title_tracked.encode_utf16().chain(Some(0)).collect();

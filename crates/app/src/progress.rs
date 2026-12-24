@@ -811,9 +811,9 @@ impl Progress {
         // The progress bar: IDM's green on the shared, themed track. After the last byte, while
         // the file is checked or a video joined (#736), it starts again in the accent colour and
         // shows how far that is.
-        let checking_frac = item
-            .torrent_check
-            .and_then(|(done, total)| (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0)));
+        let checking_frac = item.torrent_check.and_then(|(done, total)| {
+            (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0))
+        });
         let bar = r(lower, 17.0, 180.0, 513.0, 16.0);
         match finishing_fraction(snap).or(checking_frac) {
             Some(f) => winui::meter_in(&p, bar, f as f32, crate::theme::colors().accent),
@@ -1432,17 +1432,17 @@ impl Progress {
                             .map_or(0, |d| d.peers.len()),
                     );
                 let now = std::time::Instant::now();
-                let torrent_has_traffic = item.torrent.as_ref().is_some_and(|t| t.down_speed > 0.0)
-                    || item.rate() > 0.0;
+                let torrent_has_traffic =
+                    item.torrent.as_ref().is_some_and(|t| t.down_speed > 0.0) || item.rate() > 0.0;
                 let torrent_connected = torrent_peers > 0 || torrent_has_traffic;
                 if torrent_connected {
                     self.torrent_active_at = Some(now);
                 }
                 let torrent_receiving = item.torrent.is_some()
                     && (torrent_connected
-                        || self.torrent_active_at.is_some_and(|t| {
-                            now.saturating_duration_since(t).as_secs() < 3
-                        }));
+                        || self
+                            .torrent_active_at
+                            .is_some_and(|t| now.saturating_duration_since(t).as_secs() < 3));
 
                 // A video (yt-dlp) has no engine connections: data arriving is the sign.
                 let receiving = snap.is_some_and(|s| {
@@ -2492,11 +2492,11 @@ fn segment_bar(p: &egui::Painter, o: Pos2, item: &Item, bar: f64, segments: &[(u
     intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
     let mut merged: Vec<(f64, f64)> = Vec::new();
     for (s, e) in intervals {
-        if let Some(last) = merged.last_mut() {
-            if s <= last.1 + 1.0 {
-                last.1 = last.1.max(e);
-                continue;
-            }
+        if let Some(last) = merged.last_mut()
+            && s <= last.1 + 1.0
+        {
+            last.1 = last.1.max(e);
+            continue;
         }
         merged.push((s, e));
     }
@@ -2847,7 +2847,9 @@ mod tests {
     fn torrent_status_does_not_flicker_between_connecting_and_receiving() {
         let mut item = Item::new(
             1,
-            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                .parse()
+                .unwrap(),
             std::path::PathBuf::from("/tmp/game"),
             crate::model::Category::General,
         );

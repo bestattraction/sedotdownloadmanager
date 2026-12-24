@@ -1550,9 +1550,7 @@ fn preview_target(i: &Item) -> Option<std::path::PathBuf> {
             Some(i.dest.clone())
         };
     }
-    if i.video.is_none() {
-        return None;
-    }
+    i.video.as_ref()?;
     let part = mdm_engine::naming::part_path(&i.dest);
     if std::fs::metadata(&part).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Some(part);
@@ -1574,9 +1572,11 @@ fn preview_target(i: &Item) -> Option<std::path::PathBuf> {
                 continue;
             }
             let low = name.to_ascii_lowercase();
-            if [".json", ".state", ".ytdl", ".vtt", ".srt", ".ass", ".jpg", ".webp", ".png"]
-                .iter()
-                .any(|ext| low.ends_with(ext))
+            if [
+                ".json", ".state", ".ytdl", ".vtt", ".srt", ".ass", ".jpg", ".webp", ".png",
+            ]
+            .iter()
+            .any(|ext| low.ends_with(ext))
             {
                 continue;
             }
@@ -3619,8 +3619,7 @@ impl App {
         // Options → Downloads → "Show start download dialog" off: start (or only queue) at once.
         let skip_dialog = !self.settings.show_start_dialog;
         if cmd.later || cmd.silent || skip_dialog {
-            let guessed =
-                cmd.name.is_none() && !(cmd.video_direct && cmd.video_title.is_some());
+            let guessed = cmd.name.is_none() && !(cmd.video_direct && cmd.video_title.is_some());
             let name = cmd
                 .name
                 .clone()
@@ -4325,13 +4324,8 @@ impl App {
                 && i.dest.exists()
             {
                 doomed = Some(
-                    crate::deleter::Doomed::new(
-                        i.file_name.clone(),
-                        i.dest.clone(),
-                        true,
-                        None,
-                    )
-                    .to_trash(true),
+                    crate::deleter::Doomed::new(i.file_name.clone(), i.dest.clone(), true, None)
+                        .to_trash(true),
                 );
             }
         } else if files
@@ -5137,8 +5131,8 @@ impl App {
                         return Err(e);
                     }
                     if let (Some(t), Some(det)) = (&t, detached)
-                        && let Some(bytes) =
-                            crate::torrents::torrent_file(&spec.hash).and_then(|p| std::fs::read(p).ok())
+                        && let Some(bytes) = crate::torrents::torrent_file(&spec.hash)
+                            .and_then(|p| std::fs::read(p).ok())
                     {
                         let _ = rt.block_on(t.attach(
                             &spec.hash,
@@ -5252,10 +5246,9 @@ impl App {
                         let old_dest = item.dest.clone();
                         if let Some(spec) = item.torrent.as_mut()
                             && spec.folder != old_dest
+                            && let Some(parent) = target.parent()
                         {
-                            if let Some(parent) = target.parent() {
-                                spec.folder = parent.to_path_buf();
-                            }
+                            spec.folder = parent.to_path_buf();
                         }
                         take_place(item, target.clone());
                     }
@@ -5750,7 +5743,11 @@ impl App {
     /// choice made there, added as Download video's Download Now adds it: MDM's window stays
     /// where it is, the download's progress window opens (Options' "only add to the queue":
     /// into the main queue instead, with no queue panel either).
-    fn quality_menu(&mut self, cmd: &ipc::Command, ctx: &egui::Context) -> ipc::api::VideoLookupAnswer {
+    fn quality_menu(
+        &mut self,
+        cmd: &ipc::Command,
+        ctx: &egui::Context,
+    ) -> ipc::api::VideoLookupAnswer {
         use ipc::api::{VideoLookupAnswer, lookup};
         if menu_needs_window(cmd, self.headless) {
             return VideoLookupAnswer::of(lookup::USE_WINDOW);
@@ -7844,8 +7841,8 @@ impl App {
         }
         if let Some(t) = self.torrent_host.get() {
             self.rt.spawn(async move {
-                let bytes = crate::torrents::torrent_file(&hash)
-                    .and_then(|p| std::fs::read(p).ok());
+                let bytes =
+                    crate::torrents::torrent_file(&hash).and_then(|p| std::fs::read(p).ok());
                 let _ = t
                     .stop_check(&hash, bytes.as_deref(), Some(&folder), files)
                     .await;
@@ -8452,7 +8449,11 @@ impl App {
         for id in &finished {
             self.release_link(*id);
             self.failures.remove(id);
-            if self.queues.iter().any(|q| q.running && q.items.contains(id)) {
+            if self
+                .queues
+                .iter()
+                .any(|q| q.running && q.items.contains(id))
+            {
                 self.queue_finished.insert(*id);
             }
             let renaming = self.apply_deferred_rename(*id);
@@ -9610,8 +9611,8 @@ impl App {
                 .iter()
                 .position(|e| matches!(e, I(_, Cmd::VerifyChecksum, _, _)))
                 .map_or(entries.len(), |p| p + 1);
-            let checking = i.torrent_check.is_some()
-                || self.torrent_resync.contains_key(&spec.hash);
+            let checking =
+                i.torrent_check.is_some() || self.torrent_resync.contains_key(&spec.hash);
             let torrent_items = vec![
                 // i18n: right-click → Torrent submenu: open the selected torrent's file list
                 I("Files...", Cmd::TorrentFiles, true, false),
@@ -11033,7 +11034,13 @@ impl App {
         let zoom = ctx.zoom_factor();
         let (outer, inner, maximized, minimized, visible) = ctx.input(|i| {
             let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized, v.minimized, v.visible())
+            (
+                v.outer_rect,
+                v.inner_rect,
+                v.maximized,
+                v.minimized,
+                v.visible(),
+            )
         });
         if self.hidden || minimized == Some(true) || visible == Some(false) {
             return;

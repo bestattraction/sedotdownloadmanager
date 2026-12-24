@@ -3191,8 +3191,7 @@ impl TurnOffCountdown {
     }
 
     pub fn postpone(&mut self) {
-        self.deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(Self::SECONDS);
+        self.deadline = std::time::Instant::now() + std::time::Duration::from_secs(Self::SECONDS);
     }
 
     /// `Done` when the time is up or "Turn off now" was pressed; `Closed` on Cancel.
@@ -3421,7 +3420,9 @@ it from Sedot Download Manager list of downloads?",
                 grow_to(ui.ctx(), "confirm-delete", lines, 2);
                 let o = o + vec2(0.0, extra);
                 let files = match (cfg!(windows), n == 1) {
-                    (true, true) => crate::i18n::t("Also move the file to the Recycle Bin").to_owned(),
+                    (true, true) => {
+                        crate::i18n::t("Also move the file to the Recycle Bin").to_owned()
+                    }
                     (true, false) => crate::i18n::fmt(
                         &crate::i18n::tn(
                             n,

@@ -3459,10 +3459,8 @@ mod tests {
             };
             let mut res = PopupResult::Open;
             let mut out = ctx.run_ui(raw, |ui| {
-                ui.ctx().show_viewport_immediate(
-                    dialog_vid,
-                    crate::window_builder(),
-                    |dui, _| {
+                ui.ctx()
+                    .show_viewport_immediate(dialog_vid, crate::window_builder(), |dui, _| {
                         res = popup(
                             dui.ctx(),
                             MenuKind::List,
@@ -3471,8 +3469,7 @@ mod tests {
                             &entries,
                             &|_| None,
                         );
-                    },
-                );
+                    });
             });
             out.textures_delta.clear();
             res

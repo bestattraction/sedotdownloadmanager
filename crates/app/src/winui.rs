@@ -2591,11 +2591,16 @@ pub fn readonly_field(
     if frame.secondary_clicked()
         && let Some(p) = frame.interact_pointer_pos()
     {
-        ui.ctx().data_mut(|d| d.insert_temp(edit_id.with("copy-menu"), p));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(edit_id.with("copy-menu"), p));
     }
 
     let before = selection_now(ui.ctx(), edit_id);
-    let align = if ltr { egui::Align::LEFT } else { start_align() };
+    let align = if ltr {
+        egui::Align::LEFT
+    } else {
+        start_align()
+    };
     let mut buf: &str = value;
     let te = egui::TextEdit::singleline(&mut buf)
         .id(edit_id)
@@ -2653,7 +2658,12 @@ pub fn readonly_field(
         let entries = [
             crate::chrome::MenuEntry::Item("&Copy", Action::Copy, !value.is_empty(), false),
             crate::chrome::MenuEntry::Sep,
-            crate::chrome::MenuEntry::Item("Select &All", Action::SelectAll, !value.is_empty(), false),
+            crate::chrome::MenuEntry::Item(
+                "Select &All",
+                Action::SelectAll,
+                !value.is_empty(),
+                false,
+            ),
         ];
         match crate::chrome::popup(
             &ctx,
