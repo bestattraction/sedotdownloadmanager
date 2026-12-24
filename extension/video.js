@@ -876,12 +876,12 @@
           return true;
         }
         const pr = p.getBoundingClientRect();
-        if (pr.width >= vw - 8 && pr.height >= vh - 8 && pr.top <= 4 && pr.left <= 4) {
+        if (!framed() && pr.width >= vw - 8 && pr.height >= vh - 8 && pr.top <= 4 && pr.left <= 4) {
           return true;
         }
       }
       const vr = video.getBoundingClientRect();
-      if (vr.width >= vw - 8 && vr.height >= vh - 8 && vr.top <= 4 && vr.left <= 4) {
+      if (!framed() && vr.width >= vw - 8 && vr.height >= vh - 8 && vr.top <= 4 && vr.left <= 4) {
         return true;
       }
     }
@@ -1576,7 +1576,7 @@ button:focus-visible { outline: none; }
     if (!v) return null;
     return (
       v.closest?.(
-        "#movie_player, .html5-video-player, .video-js, .jwplayer, .plyr, [class*='player-container'], [class*='video-player']"
+        "#movie_player, .html5-video-player, .video-js, .jwplayer, .plyr, .fluid_video_wrapper, .wps-player, [class*='player-container'], [class*='video-player']"
       ) || v
     );
   }
@@ -1690,9 +1690,11 @@ button:focus-visible { outline: none; }
 
     if (dragging) return;
 
-    // Default position: OUTSIDE, ABOVE video at top-right
-    const baseLeft = r.right - w;
-    const baseTop = r.top - h - 6;
+    // Default position: OUTSIDE, ABOVE video at top-right; when there isn't room above
+    // (an iframe player at y=0, or a video scrolled to the top edge), inside at top-right.
+    const crampedTop = r.top - h - 6 < 4;
+    const baseLeft = r.right - w - (crampedTop ? INSET : 0);
+    const baseTop = crampedTop ? r.top + INSET : r.top - h - 6;
 
     let left = baseLeft;
     let top = baseTop;
@@ -1703,6 +1705,7 @@ button:focus-visible { outline: none; }
     }
 
     left = Math.max(4, Math.min(innerWidth - w - 4, left));
+    top = Math.max(4, Math.min(innerHeight - h - 4, top));
 
     root.style.setProperty("transform", `translate(${Math.round(left)}px, ${Math.round(top)}px)`, "important");
     pinned = { v: video, left, top, w, end: true };

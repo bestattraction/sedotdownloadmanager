@@ -571,7 +571,7 @@ impl Default for Settings {
             extract_auto: false,
             extract_delete: false,
             extract_in_place: false,
-            extract_subfolder: 0,
+            extract_subfolder: 2,
             grabber_check: true,
             grabber_hide_pages: true,
             cnl_on: false,

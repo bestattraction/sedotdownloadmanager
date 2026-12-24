@@ -1368,6 +1368,8 @@ pub struct FileInfo {
     /// The look's open answer, for the download to read instead of asking again (#28).
     kept: Option<mdm_engine::KeptAnswer>,
     edited: bool,
+    /// Save As was typed/edited directly by the user: replace any existing file at that name.
+    typed_edit: bool,
     downloads: PathBuf,
     /// Options → Save to folders per category (label, folder).
     dirs: Vec<(String, String)>,
@@ -1485,6 +1487,7 @@ impl FileInfo {
             info,
             kept: None,
             edited: false,
+            typed_edit: false,
             downloads,
             dirs,
             category_open: false,
@@ -1599,16 +1602,22 @@ impl FileInfo {
     fn set_saved(&mut self, path: &Path, replace: bool) {
         self.save_as = display_path(path);
         self.edited = true;
+        self.typed_edit = false;
         // A look at the disk still under way for the name shown before would number this one
         // if it is the same name (the user just chose it as it is).
         self.place.forget();
         self.replace = replace.then(|| self.dest());
     }
 
-    /// The file the download replaces as it completes (`Item::replace_file`): the one the Save
-    /// dialog was told to replace, while Save As still names it.
+    /// The file the download replaces as it completes (`Item::replace_file`): the one typed
+    /// directly in Save As, or the one the Save dialog was told to replace while Save As still
+    /// names it.
     pub fn replaces(&self) -> Option<PathBuf> {
-        self.replace.clone().filter(|p| *p == self.dest())
+        if self.typed_edit {
+            Some(self.dest())
+        } else {
+            self.replace.clone().filter(|p| *p == self.dest())
+        }
     }
 
     /// "Remember this path for … category": the category and the folder to keep for it.
@@ -1823,6 +1832,8 @@ impl FileInfo {
                 }
                 if save.changed() {
                     self.edited = true;
+                    self.typed_edit = true;
+                    self.place.forget();
                 }
                 // The arrow: the folders saved to before.
                 if winui::combo_arrow(ui, save_rc, "save-as", self.folders_open).clicked()
@@ -3177,6 +3188,11 @@ impl TurnOffCountdown {
             force,
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(Self::SECONDS),
         }
+    }
+
+    pub fn postpone(&mut self) {
+        self.deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(Self::SECONDS);
     }
 
     /// `Done` when the time is up or "Turn off now" was pressed; `Closed` on Cancel.
@@ -5164,6 +5180,9 @@ mod tests {
         // Another answer of the dialog that asked nothing.
         fi.set_saved(&taken, false);
         assert_eq!(fi.replaces(), None);
+        // Typing/renaming directly in Save As replaces the existing file at that name.
+        fi.typed_edit = true;
+        assert_eq!(fi.replaces(), Some(taken));
     }
 
     /// #1088: the name chosen in the Save dialog is the one Download File Info had guessed, and

@@ -5,6 +5,30 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.6.23] - 2026-12-24
+
+### Added
+- **Resizable Scheduler Window**:
+  - Made the **Scheduler** window resizable and maximizable, adapting the queue list, tab pages, file columns, and action buttons dynamically.
+- **Copyable File Properties Fields**:
+  - Made **Save To:** and other read-only fields in **File Properties** selectable and copyable via mouse drag, keyboard shortcuts (`Ctrl+A`, `Ctrl+C`), and right-click context menu.
+- **New Downloads in Main Queue by Default**:
+  - Automatically places newly added downloads into **Main download queue** (`queues[0]`), while suppressing per-file **Download complete** pop-ups for downloads finished inside a running queue/schedule.
+
+### Changed
+- **Archive Extraction Subfolder Default**:
+  - Changed the default archive extraction subfolder option to **"Straight into the archive's folder"**.
+
+### Fixed
+- **wgpu Surface Panic on Secondary Window Close**:
+  - Vendored `egui-wgpu` and fixed `set_window` / `paint_and_update_textures` so closing a child viewport only clears that viewport's surface instead of clearing all surfaces and panicking on `Surface is not configured for presentation`.
+- **Add Torrent Remember Path & Checking Pieces Display**:
+  - Fixed unchecking **"Remember this path"** in Add Torrent so it no longer overwrites the category directory.
+  - Fixed **Auto-extract ZIP/RAR/7z** queue setting so it only runs when its queue is actually running, not on single downloads.
+  - Typing or renaming a filename directly in **Download File Info → Save As** now marks it to replace any existing file at that path on completion.
+- **Browser Extension Video Panel in Iframes**:
+  - Fixed floating **"Download video"** panel not appearing on iframe-embedded players (`player-x.php` / FluidPlayer) due to viewport-fill fullscreen false-positives and unclamped top coordinates.
+
 ## [0.6.22] - 2026-12-18
 
 ### Added

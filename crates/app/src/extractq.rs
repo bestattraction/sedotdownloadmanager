@@ -214,6 +214,14 @@ impl Extracts {
             .is_some_and(|r| r.job.ids.contains(&id))
     }
 
+    /// Whether any extraction is running, queued, or waiting for user input.
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+            || !self.queue.is_empty()
+            || self.ask.is_some()
+            || self.needs_7zip.is_some()
+    }
+
     /// Stop extracting the archive of any of `ids` (they are being deleted), and forget the
     /// ones queued.
     pub fn forget(&mut self, ids: &[u64]) {

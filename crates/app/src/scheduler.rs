@@ -6,7 +6,7 @@ use chrono::{Datelike, Duration as Days, NaiveDate};
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use crate::chrome::{IconKey, ShellIcons};
-use crate::dialogs::{Outcome, question, window};
+use crate::dialogs::{Outcome, question, resizable_window};
 use crate::icons::Icon;
 use crate::model::{self, Item};
 use crate::queue::{Queue, TurnOff};
@@ -319,15 +319,21 @@ impl Scheduler {
             .collect();
         let running = running.as_slice();
         let naming = self.naming.is_some() || self.deleting.is_some();
-        let outcome = window(
+        let base = [651.0, 465.0 + DY];
+        let outcome = resizable_window(
             ctx,
             "scheduler",
             // i18n: noun: the tool that starts and stops queues on time
             "Scheduler",
-            [651.0, 465.0 + DY],
+            base,
+            base,
             false,
             LIGHT_BG(),
-            |ui, o| self.body(ui, o, icons, items, running, wake_error, actions, naming),
+            |ui, o, size| {
+                self.body(
+                    ui, o, size, icons, items, running, wake_error, actions, naming,
+                )
+            },
         );
         if self.naming.is_some() {
             self.name_prompt(ctx);
@@ -366,6 +372,7 @@ impl Scheduler {
         &mut self,
         ui: &mut Ui,
         o: Pos2,
+        size: [f32; 2],
         icons: &mut ShellIcons,
         items: &[Item],
         running: &[String],
@@ -373,6 +380,8 @@ impl Scheduler {
         actions: &mut Vec<Action>,
         modal: bool,
     ) -> Outcome<()> {
+        let dw = (size[0] - 651.0).max(0.0);
+        let dh = (size[1] - (465.0 + DY)).max(0.0);
         let p = ui.painter().clone();
 
         // ---- left pane ----------------------------------------------------------------
@@ -386,11 +395,11 @@ impl Scheduler {
             crate::i18n::t("Queues"),
             LIGHT_TEXT(),
         );
-        let tree = r(o, 11.0, 44.0, 173.0, 379.0 + DY);
+        let tree = r(o, 11.0, 44.0, 173.0, 379.0 + DY + dh);
         let delete_key = self.tree(ui, icons, tree);
         // The bottom row (the queue's buttons under the tree, the window's beside it), each as
         // wide as its label in this language (#192): a longer one moves its neighbours along.
-        let row = winui::button_row(
+        let mut row = winui::button_row(
             &ui.painter().clone(),
             &[
                 ("&New queue", 21.0, 73.0),
@@ -405,9 +414,13 @@ impl Scheduler {
             21.0,
             200.0,
         );
+        for item in &mut row[2..] {
+            item.0 += dw;
+        }
+        let btn_y = 432.0 + DY + dh;
         let new_queue = winui::button_light(
             ui,
-            r(o, row[0].0, 432.0 + DY, row[0].1, 21.0),
+            r(o, row[0].0, btn_y, row[0].1, 21.0),
             "&New queue",
             ButtonKind::Normal,
             false,
@@ -416,7 +429,7 @@ impl Scheduler {
         let deletable = self.selected >= 2 && self.selected < self.queues.len();
         let delete = winui::button_light(
             ui,
-            r(o, row[1].0, 432.0 + DY, row[1].1, 21.0),
+            r(o, row[1].0, btn_y, row[1].1, 21.0),
             // i18n: verb: delete the queue
             "&Delete",
             if deletable {
@@ -431,9 +444,9 @@ impl Scheduler {
         // longer label takes a button across it.
         let across = row[1].0 + row[1].1 > 197.0 - 4.0 || row[2].0 < 197.0 + 4.0;
         let line_h = if across {
-            432.0 + DY - 6.0 - 11.0
+            432.0 + DY + dh - 6.0 - 11.0
         } else {
-            442.0 + DY
+            442.0 + DY + dh
         };
         winui::etched_v(&p, o.x + 197.0, o.y + 11.0, line_h);
 
@@ -445,11 +458,11 @@ impl Scheduler {
             let w = winui::text_width(&p, &name);
             let (rect, cut) = winui::text_fit(
                 &p,
-                (o.x + 412.0 - w / 2.0).max(o.x + 203.0).round(),
+                (o.x + 412.0 + dw / 2.0 - w / 2.0).max(o.x + 203.0).round(),
                 o.y + 15.0,
                 &name,
                 LIGHT_TEXT(),
-                o.x + 640.0,
+                o.x + 640.0 + dw,
             );
             if cut {
                 winui::full_on_hover(ui, rect, "sched-header", &name);
@@ -468,15 +481,20 @@ impl Scheduler {
                 },
             ];
             let current = if self.tab == Tab::Schedule { 0 } else { 1 };
-            if let Some(t) =
-                winui::tabs_light(ui, o, r(o, 213.0, 23.0, 428.0, 403.0 + DY), &tabs, current)
-                    .or(winui::tab_keys(ui, 2, current))
+            if let Some(t) = winui::tabs_light(
+                ui,
+                o,
+                r(o, 213.0, 23.0, 428.0 + dw, 403.0 + DY + dh),
+                &tabs,
+                current,
+            )
+            .or(winui::tab_keys(ui, 2, current))
             {
                 self.tab = if t == 0 { Tab::Schedule } else { Tab::Files };
             }
             match self.tab {
-                Tab::Schedule => self.schedule_page(ui, o, wake_error),
-                Tab::Files => self.files_page(ui, o, icons, items),
+                Tab::Schedule => self.schedule_page(ui, o, dw, wake_error),
+                Tab::Files => self.files_page(ui, o, dw, dh, icons, items),
             }
         } else {
             self.limits_page(ui, o);
@@ -492,7 +510,7 @@ impl Scheduler {
             }
         };
         let btn = |ui: &mut Ui, (x, w): (f32, f32), label: &str, k: ButtonKind| {
-            winui::button_light(ui, r(o, x, 432.0 + DY, w, 21.0), label, k, false).clicked()
+            winui::button_light(ui, r(o, x, btn_y, w, 21.0), label, k, false).clicked()
         };
         // i18n: verb: start the queue now
         let start = btn(
@@ -621,14 +639,14 @@ impl Scheduler {
         ev.delete.is_some()
     }
 
-    fn schedule_page(&mut self, ui: &mut Ui, o: Pos2, wake_error: Option<&str>) {
+    fn schedule_page(&mut self, ui: &mut Ui, o: Pos2, dw: f32, wake_error: Option<&str>) {
         let p = ui.painter().clone();
         let sync = self.queues[self.selected].sync;
         let f = &mut self.forms[self.selected];
         let at = |x: f32, y: f32| o + vec2(x, y);
         winui::radio_light(ui, at(228.0, 51.0), !sync, "One-time downloading", !sync);
         winui::radio_light(ui, at(429.0, 51.0), sync, "Periodic synchronization", sync);
-        winui::etched_h(&p, o.x + 228.0, o.y + 71.0, 399.0);
+        winui::etched_h(&p, o.x + 228.0, o.y + 71.0, 399.0 + dw);
         winui::checkbox_light(
             ui,
             at(228.0, 79.0),
@@ -636,7 +654,7 @@ impl Scheduler {
             "Start download on Sedot Download Manager startup",
             true,
         );
-        winui::etched_h(&p, o.x + 228.0, o.y + 99.0, 399.0);
+        winui::etched_h(&p, o.x + 228.0, o.y + 99.0, 399.0 + dw);
         // A box after a caption starts where IDM has it, or after a longer translated caption,
         // as far as the page allows (`last`: its rightmost start); the caption ends in "..."
         // before it when even that is not enough.
@@ -757,7 +775,7 @@ impl Scheduler {
         }
         self.wake_row(ui, o, wake_error);
         let f = &mut self.forms[self.selected];
-        winui::etched_h(&p, o.x + 229.0, o.y + 227.0 + DY, 398.0);
+        winui::etched_h(&p, o.x + 229.0, o.y + 227.0 + DY, 398.0 + dw);
         let stop_x = after(229.0, "Stop download at", 384.0, 627.0 - 89.0);
         winui::checkbox_light_until(
             ui,
@@ -793,7 +811,7 @@ impl Scheduler {
             f.retries_on,
             LIGHT_PAGE(),
         );
-        winui::etched_h(&p, o.x + 229.0, o.y + 290.0 + DY, 398.0);
+        winui::etched_h(&p, o.x + 229.0, o.y + 290.0 + DY, 398.0 + dw);
         winui::checkbox_light(
             ui,
             at(228.0, 300.0 + DY),
@@ -976,7 +994,15 @@ impl Scheduler {
         }
     }
 
-    fn files_page(&mut self, ui: &mut Ui, o: Pos2, icons: &mut ShellIcons, items: &[Item]) {
+    fn files_page(
+        &mut self,
+        ui: &mut Ui,
+        o: Pos2,
+        dw: f32,
+        dh: f32,
+        icons: &mut ShellIcons,
+        items: &[Item],
+    ) {
         let p = ui.painter().clone();
         let boxes = winui::sentence(
             ui,
@@ -1008,23 +1034,23 @@ impl Scheduler {
         );
 
         // The queue's files: File Name, Size, Status, Time left.
-        let list = r(o, 229.0, 82.0, 396.0, 294.0 + DY);
+        let list = r(o, 229.0, 82.0, 396.0 + dw, 294.0 + DY + dh);
         crate::options::list_frame(&p, list);
         fill(
             &p,
             o.x + 230.0,
             o.y + 83.0,
-            o.x + 624.0,
+            o.x + 624.0 + dw,
             o.y + 106.0,
             winui::LIST_HEADER(),
         );
         let cols = [
-            (crate::i18n::mark("File Name"), 230.0, 421.0),
+            (crate::i18n::mark("File Name"), 230.0, 421.0 + dw),
             // i18n: column title: the file's size
-            (crate::i18n::mark("Size"), 421.0, 488.0),
+            (crate::i18n::mark("Size"), 421.0 + dw, 488.0 + dw),
             // i18n: column title: the download's state
-            (crate::i18n::mark("Status"), 488.0, 540.0),
-            (crate::i18n::mark("Time left"), 540.0, 607.0),
+            (crate::i18n::mark("Status"), 488.0 + dw, 540.0 + dw),
+            (crate::i18n::mark("Time left"), 540.0 + dw, 607.0 + dw),
         ];
         let grid = winui::GRID();
         for (title, x0, x1) in cols {
@@ -1040,7 +1066,7 @@ impl Scheduler {
             );
         }
         // The rows: the shared row list under the header (its frame on the list's).
-        let body = Rect::from_min_max(o + vec2(230.0, 108.0), o + vec2(624.0, 375.0 + DY));
+        let body = Rect::from_min_max(o + vec2(230.0, 108.0), o + vec2(624.0 + dw, 375.0 + DY + dh));
         let ids = self.queues[self.selected].items.clone();
         // Looked up once a frame (a long queue in a long list was slow to draw).
         let by_id: std::collections::HashMap<u64, &Item> =
@@ -1143,7 +1169,7 @@ impl Scheduler {
             ),
         ];
         for (icon, x, enabled, tip) in buttons {
-            let rc = r(o, x, 387.0 + DY, 19.0, 21.0);
+            let rc = r(o, x, 387.0 + DY + dh, 19.0, 21.0);
             let clicked = winui::icon_button_light(ui, rc, icon, enabled, tip).clicked()
                 || (icon == "cross" && delete_key);
             // English, as the icon and its wash take it.
@@ -1195,7 +1221,7 @@ impl Scheduler {
         }
         winui::checkbox_light(
             ui,
-            o + vec2(330.0, 390.0 + DY),
+            o + vec2(330.0, 390.0 + DY + dh),
             &mut self.forms[self.selected].auto_extract,
             "Auto-extract ZIP/RAR/7z",
             true,

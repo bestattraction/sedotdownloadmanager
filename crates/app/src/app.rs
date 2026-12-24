@@ -507,19 +507,55 @@ fn move_file(from: &std::path::Path, to: &std::path::Path) -> Result<(), String>
     })
 }
 
-/// Whether Move/Rename can take a download now: a finished file, or nothing of it come in yet.
+/// Move a file or directory: a rename, else a copy and the original removed (rolling back
+/// on error).
+fn move_path(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    if let Some(parent) = to.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+            std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+            for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let p = entry.path();
+                let target = dst.join(entry.file_name());
+                if p.is_dir() {
+                    copy_dir(&p, &target)?;
+                } else {
+                    std::fs::copy(&p, &target).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
+        if let Err(e) = copy_dir(from, to) {
+            let _ = std::fs::remove_dir_all(to);
+            return Err(e);
+        }
+        std::fs::remove_dir_all(from).map_err(|e| {
+            let _ = std::fs::remove_dir_all(to);
+            e.to_string()
+        })
+    } else {
+        move_file(from, to)
+    }
+}
+
+/// Whether Move/Rename can take a download now: any download that isn't checking or a gallery.
 fn can_move(i: &Item) -> bool {
-    i.live.is_none() && (i.status == Status::Complete || i.downloaded == 0)
+    i.torrent_check.is_none() && i.gallery.is_none()
 }
 
 /// What is said when a download can't move, or stays while the others of a selection move.
 fn cant_move_notice() -> (&'static str, String) {
     (
         crate::i18n::mark("Move/Rename"),
-        crate::i18n::t(
-            "Only a finished download, or one not started yet, can be moved. Stop it and finish it first.",
-        )
-        .to_owned(),
+        crate::i18n::t("Galleries and checking torrents cannot be moved right now.").to_owned(),
     )
 }
 
@@ -1133,6 +1169,9 @@ pub struct App {
     /// Downloads of a group that finished: their group's summary speaks for them, they open no
     /// Download complete of their own (their progress window may still be closing).
     group_finished: std::collections::HashSet<u64>,
+    /// Downloads that finished while their queue was running (scheduled / Start queue): they
+    /// open no Download complete child window.
+    queue_finished: std::collections::HashSet<u64>,
     /// Groups done: their summaries (Downloads complete).
     summaries: Vec<dialogs::GroupDone>,
     /// Download complete snoozed (#741), and how many finished meanwhile (the tray icon's tip).
@@ -1277,6 +1316,11 @@ pub struct App {
     save_failed: Option<String>,
     /// Finished files being moved (Move/Rename, Properties → Move): where to, and the answer.
     moving: Vec<(u64, PathBuf, MoveDone)>,
+    /// Active downloads paused for Move/Rename, waiting for `live` to drop before moving:
+    /// (id, target, resume_after).
+    pending_moves: Vec<(u64, PathBuf, bool)>,
+    /// Downloads whose move is under way and should auto-resume once moved.
+    resume_after_move: std::collections::HashSet<u64>,
     /// Finished downloads whose rename on completion is under way: a file's on a thread of its
     /// own (#1103), a torrent's through `torrent_host`. The answer: the new path, and why
     /// sharing stopped.
@@ -1293,6 +1337,8 @@ pub struct App {
     rename_checks: Vec<(u64, String, std::sync::mpsc::Receiver<RenameCheck>)>,
     /// A finished queue asked to turn the computer off: the countdown, cancellable.
     turn_off: Option<dialogs::TurnOffCountdown>,
+    /// Queue/download completion action (shutdown/exit) waiting for archive extraction to finish.
+    pending_when_done: Option<crate::queue::WhenDone>,
     /// The global speed cap shared by every download (Speed Limiter settings).
     global: std::sync::Arc<mdm_engine::limiter::Limiter>,
     /// Connection caps learned per host, shared by every download.
@@ -1986,6 +2032,7 @@ impl App {
             finishing: Vec::new(),
             groups_open: Default::default(),
             group_finished: Default::default(),
+            queue_finished: Default::default(),
             summaries: Vec::new(),
             snooze: crate::finish::Snooze::from_saved(settings.complete_snoozed_until, unix_now()),
             snoozed_finished: 0,
@@ -2066,10 +2113,13 @@ impl App {
             importing: Default::default(),
             save_failed: None,
             moving: Vec::new(),
+            pending_moves: Vec::new(),
+            resume_after_move: std::collections::HashSet::new(),
             renaming: Vec::new(),
             rename_checks: Vec::new(),
             deferred_torrent_queue,
             turn_off: None,
+            pending_when_done: None,
             global: std::sync::Arc::new(mdm_engine::limiter::Limiter::new(None)),
             host_limits: Default::default(),
             quota: Default::default(),
@@ -2689,9 +2739,26 @@ impl App {
             let names = self.queues.iter().map(|q| q.name.clone()).collect();
             self.queue_pick = Some((ids, dialogs::QueuePick::new(names)));
         } else {
-            self.queues[0].items.extend(ids);
+            for id in ids {
+                self.move_to_queue(id, 0);
+            }
         }
         self.dirty = true;
+    }
+
+    /// Places `id` in queue `q` (and removes it from any other queue), ignoring out-of-range `q`.
+    fn move_to_queue(&mut self, id: u64, q: usize) {
+        if q >= self.queues.len() {
+            return;
+        }
+        for (k, other) in self.queues.iter_mut().enumerate() {
+            if k != q {
+                other.items.retain(|x| *x != id);
+            }
+        }
+        if !self.queues[q].items.contains(&id) {
+            self.queues[q].items.push(id);
+        }
     }
 
     /// Downloads added together (a playlist, a batch, Link grabber's links) become a group
@@ -2740,6 +2807,9 @@ impl App {
         item.page = context.page_url.clone().filter(|p| !p.is_empty());
         item.context = context;
         self.items.push(item);
+        if let Some(main) = self.queues.first_mut() {
+            main.items.push(id);
+        }
         self.dirty = true;
         id
     }
@@ -3587,7 +3657,7 @@ impl App {
             self.name_guessed(id, guessed);
             self.number_at_start(id);
             if later {
-                self.queues[queue].items.push(id);
+                self.move_to_queue(id, queue);
             } else {
                 self.start(id, true);
             }
@@ -5010,29 +5080,161 @@ impl App {
     /// own (a copy to another drive takes a while), one not started just takes the new place.
     /// A failure says why.
     fn start_move(&mut self, id: u64, target: PathBuf) {
-        let Some(item) = self.item(id) else { return };
+        let Some(item) = self.items.iter().find(|i| i.id == id) else {
+            return;
+        };
         if target == item.dest {
             return;
         }
-        if item.status != Status::Complete {
-            if item.downloaded == 0 {
+        if item.live.is_some() {
+            self.pending_moves.retain(|(pid, _, _)| *pid != id);
+            self.pending_moves.push((id, target, true));
+            if let Some(item) = self.item(id) {
+                item.note(crate::i18n::t("Pausing to move..."));
+            }
+            self.stop(id);
+            return;
+        }
+        let from = item.dest.clone();
+        let to = target.clone();
+        if let Some(spec) = item.torrent.clone() {
+            let old_folder = spec.folder.clone();
+            let new_folder = if old_folder == from {
+                to.clone()
+            } else {
+                to.parent().unwrap_or(&old_folder).to_path_buf()
+            };
+            let host = self.torrent_host.clone();
+            let rt = self.rt.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            if let Some(item) = self.item(id) {
+                item.note(crate::i18n::t("Moving the file..."));
+            }
+            std::thread::spawn(move || {
+                let res = (|| -> Result<(), String> {
+                    let t = host.get();
+                    let detached = if let Some(t) = &t {
+                        rt.block_on(t.detach(&spec.hash))
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        None
+                    };
+                    if from.exists()
+                        && let Err(e) = move_path(&from, &to)
+                    {
+                        if let (Some(t), Some(det)) = (&t, detached)
+                            && let Some(bytes) = crate::torrents::torrent_file(&spec.hash)
+                                .and_then(|p| std::fs::read(p).ok())
+                        {
+                            let _ = rt.block_on(t.attach(
+                                &spec.hash,
+                                &bytes,
+                                &old_folder,
+                                spec.files.clone(),
+                                Some(det),
+                            ));
+                        }
+                        return Err(e);
+                    }
+                    if let (Some(t), Some(det)) = (&t, detached)
+                        && let Some(bytes) =
+                            crate::torrents::torrent_file(&spec.hash).and_then(|p| std::fs::read(p).ok())
+                    {
+                        let _ = rt.block_on(t.attach(
+                            &spec.hash,
+                            &bytes,
+                            &new_folder,
+                            spec.files.clone(),
+                            Some(det),
+                        ));
+                    }
+                    Ok(())
+                })();
+                let _ = tx.send(res);
+            });
+            self.moving.push((id, target, rx));
+            return;
+        }
+        let from_part = mdm_engine::naming::part_path(&from);
+        let from_state = mdm_engine::state::state_path(&from);
+        if item.status != Status::Complete
+            && item.downloaded == 0
+            && !from.exists()
+            && !from_part.exists()
+            && !from_state.exists()
+        {
+            if let Some(item) = self.item(id) {
                 take_place(item, target);
                 self.dirty = true;
             }
             return;
         }
+        let leftovers = LeftoverSearch::of(&self.items, id, false);
         let (tx, rx) = std::sync::mpsc::channel();
-        let from = item.dest.clone();
-        let to = target.clone();
-        item.note(crate::i18n::t("Moving the file..."));
+        if let Some(item) = self.item(id) {
+            item.note(crate::i18n::t("Moving the file..."));
+        }
         std::thread::spawn(move || {
-            let _ = tx.send(move_file(&from, &to));
+            let res = (|| -> Result<(), String> {
+                if from.exists() {
+                    move_path(&from, &to)?;
+                }
+                if from_part.exists() {
+                    let to_part = mdm_engine::naming::part_path(&to);
+                    move_path(&from_part, &to_part)?;
+                }
+                if from_state.exists() {
+                    let to_state = mdm_engine::state::state_path(&to);
+                    move_path(&from_state, &to_state)?;
+                    if let Ok(mut saved) = mdm_engine::state::ResumeState::load(&to_state) {
+                        saved.dest = to.clone();
+                        let _ = saved.write(&to_state);
+                    }
+                }
+                if let Some(search) = leftovers
+                    && let (Some(from_stem), Some(to_stem), Some(to_dir)) = (
+                        from.file_stem().and_then(|s| s.to_str()),
+                        to.file_stem().and_then(|s| s.to_str()),
+                        to.parent(),
+                    )
+                {
+                    for f in search.find() {
+                        if f == from || f == from_part || f == from_state {
+                            continue;
+                        }
+                        if let Some(fname) = f.file_name().and_then(|n| n.to_str())
+                            && let Some(suffix) = fname.strip_prefix(from_stem)
+                        {
+                            let _ = move_path(&f, &to_dir.join(format!("{to_stem}{suffix}")));
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            let _ = tx.send(res);
         });
         self.moving.push((id, target, rx));
     }
 
     /// Moves that finished: the download takes its new place, or the user is told why not.
     fn poll_moves(&mut self) {
+        let mut ready = Vec::new();
+        self.pending_moves.retain(|(id, target, resume_after)| {
+            match self.items.iter().find(|i| i.id == *id) {
+                Some(i) if i.live.is_none() => {
+                    ready.push((*id, target.clone(), *resume_after));
+                    false
+                }
+                Some(_) => true,
+                None => false,
+            }
+        });
+        for (id, target, resume_after) in ready {
+            if resume_after {
+                self.resume_after_move.insert(id);
+            }
+            self.start_move(id, target);
+        }
         let mut done = Vec::new();
         self.moving.retain(|(id, target, rx)| match rx.try_recv() {
             Ok(r) => {
@@ -5043,9 +5245,18 @@ impl App {
             Err(_) => false,
         });
         for (id, target, r) in done {
+            let resume = self.resume_after_move.remove(&id);
             match r {
                 Ok(()) => {
                     if let Some(item) = self.item(id) {
+                        let old_dest = item.dest.clone();
+                        if let Some(spec) = item.torrent.as_mut()
+                            && spec.folder != old_dest
+                        {
+                            if let Some(parent) = target.parent() {
+                                spec.folder = parent.to_path_buf();
+                            }
+                        }
                         take_place(item, target.clone());
                     }
                     for c in &mut self.complete {
@@ -5054,6 +5265,9 @@ impl App {
                         }
                     }
                     self.dirty = true;
+                    if resume {
+                        self.start(id, false);
+                    }
                 }
                 Err(e) => {
                     if let Some(item) = self.item(id) {
@@ -5645,7 +5859,9 @@ impl App {
         self.group(&ids);
         self.selection.set(first);
         if add.start_now {
-            self.queues[0].items.extend(ids.iter().copied());
+            for &id in &ids {
+                self.move_to_queue(id, 0);
+            }
             self.start_queue(0);
         } else {
             self.queue_later(ids.clone(), self.settings.queue_panel_later);
@@ -6257,7 +6473,7 @@ impl App {
         if add.start_now {
             self.start(id, !add.quiet);
         } else if let Some(q) = add.queue.filter(|q| *q < self.queues.len()) {
-            self.queues[q].items.push(id);
+            self.move_to_queue(id, q);
         } else {
             self.queue_later(vec![id], self.settings.queue_panel_later);
         }
@@ -7056,7 +7272,7 @@ impl App {
         self.name_guessed(id, true);
         self.number_at_start(id);
         match queue {
-            Some(q) => self.queues[q].items.push(id),
+            Some(q) => self.move_to_queue(id, q),
             None => self.start(id, false),
         }
         self.dirty = true;
@@ -7494,7 +7710,7 @@ impl App {
 
     /// A queue's, or a download's (its progress window's Options on completion), "when done":
     /// hang up, turn the computer off (a countdown first), or exit.
-    fn when_done(&mut self, w: crate::queue::WhenDone) {
+    fn when_done(&mut self, mut w: crate::queue::WhenDone) {
         // Ends dial-up (RAS) connections; nothing happens without one. Windows only: macOS and
         // Linux have no dial-up command to call.
         #[cfg(windows)]
@@ -7504,6 +7720,12 @@ impl App {
                     .arg("/disconnect")
                     .spawn();
             });
+        }
+        w.hang_up = false;
+        if (w.turn_off.is_some() || w.exit) && self.extracts.busy() {
+            tracing::info!("when done: waiting for archive extraction to finish");
+            self.pending_when_done = Some(w);
+            return;
         }
         if let Some(mode) = w.turn_off {
             self.turn_off = Some(dialogs::TurnOffCountdown::new(mode, w.force));
@@ -8230,11 +8452,14 @@ impl App {
         for id in &finished {
             self.release_link(*id);
             self.failures.remove(id);
+            if self.queues.iter().any(|q| q.running && q.items.contains(id)) {
+                self.queue_finished.insert(*id);
+            }
             let renaming = self.apply_deferred_rename(*id);
             let queue_auto = self
                 .queues
                 .iter()
-                .any(|q| q.schedule.auto_extract && q.items.contains(id));
+                .any(|q| q.running && q.schedule.auto_extract && q.items.contains(id));
             if !renaming {
                 // Its archive, when it is to be extracted and its last volume is in (#37).
                 self.extracts
@@ -8247,6 +8472,11 @@ impl App {
         }
         if self.extracts.poll(&mut self.items, ctx) {
             self.dirty = true;
+        }
+        if !self.extracts.busy()
+            && let Some(w) = self.pending_when_done.take()
+        {
+            self.when_done(w);
         }
         // A password opened an archive (the package's, a saved one, or one typed with "Remember
         // it"): first in Options → Archives' list.
@@ -8350,6 +8580,11 @@ impl App {
         if self.group_finished.remove(&id) {
             return;
         }
+        // Finished while its queue was running (scheduled / Start queue): no Download complete
+        // pop-up for each queued file.
+        if self.queue_finished.remove(&id) {
+            return;
+        }
         if self.settings.show_complete && this_file {
             self.complete_window(id);
         }
@@ -8433,7 +8668,11 @@ impl App {
                 continue;
             }
             match crate::finish::shown(done) {
-                crate::finish::Shown::One(id) => self.complete_window(id),
+                crate::finish::Shown::One(id) => {
+                    if !self.queue_finished.remove(&id) {
+                        self.complete_window(id);
+                    }
+                }
                 crate::finish::Shown::Summary(s) => {
                     self.summaries.push(dialogs::GroupDone::new(
                         s.group,
@@ -11219,7 +11458,7 @@ impl App {
                         i.name_from_url = true;
                     }
                 }
-                self.queues[q_idx].items.push(id);
+                self.move_to_queue(id, q_idx);
                 added.push(id);
             }
         }
@@ -11761,9 +12000,7 @@ impl App {
                         && q < self.queues.len()
                     {
                         for id in ids {
-                            if !self.queues[q].items.contains(&id) {
-                                self.queues[q].items.push(id);
-                            }
+                            self.move_to_queue(id, q);
                         }
                         if start {
                             self.start_queue(q);
@@ -11966,12 +12203,16 @@ impl App {
             self.limit_notice = None;
         }
         if let Some(t) = &mut self.turn_off {
-            match t.show(ctx) {
-                Outcome::Open => {}
-                Outcome::Closed => self.turn_off = None,
-                Outcome::Done(()) => {
-                    t.execute();
-                    self.turn_off = None;
+            if self.extracts.busy() {
+                t.postpone();
+            } else {
+                match t.show(ctx) {
+                    Outcome::Open => {}
+                    Outcome::Closed => self.turn_off = None,
+                    Outcome::Done(()) => {
+                        t.execute();
+                        self.turn_off = None;
+                    }
                 }
             }
         }
@@ -12265,7 +12506,7 @@ impl App {
                             &mut self.settings.folder_history,
                             &add.dir.display().to_string(),
                         );
-                        if (add.remember || self.settings.change_folder_on_last)
+                        if add.remember
                             && self.settings.keep_category_dir(
                                 add.category,
                                 &add.dir,
@@ -13077,7 +13318,7 @@ impl App {
             );
             self.name_guessed(id, guessed);
             self.number_at_start(id);
-            self.queues[0].items.push(id);
+            self.move_to_queue(id, 0);
         }
         // The channel's receiver goes with it: later commands are answered "gone".
         self.commands = std::sync::mpsc::channel().1;
@@ -14835,6 +15076,99 @@ mod stop_all_tests {
         let queues = [queue("Main download queue", false, &[1], false)];
         let (stop, by_hand) = stop_all_plan(&queues, [], []);
         assert!(stop.is_empty() && by_hand.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod new_download_queue_tests {
+    use super::*;
+
+    fn app_with_queues() -> std::mem::ManuallyDrop<App> {
+        let rt = Box::leak(Box::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        ));
+        let loaded = store::Loaded {
+            next_id: 1,
+            items: Vec::new(),
+            columns: None,
+            settings: Settings::default(),
+            queues: vec![
+                Queue::new("Main download queue", false),
+                Queue::new("Queue # 2", false),
+            ],
+        };
+        let (_, commands) = std::sync::mpsc::channel();
+        std::mem::ManuallyDrop::new(App::assemble(
+            &egui::Context::default(),
+            rt.handle().clone(),
+            commands,
+            loaded,
+            crate::Start::Shown,
+        ))
+    }
+
+    #[test]
+    fn new_download_goes_to_main_queue_and_moves_cleanly() {
+        let mut app = app_with_queues();
+        let url = url::Url::parse("http://127.0.0.1:9/a.bin").unwrap();
+        let id = app.push_item(
+            url,
+            PathBuf::from("a.bin"),
+            Category::General,
+            String::new(),
+            None,
+            None,
+            Default::default(),
+            "test",
+        );
+        assert_eq!(app.queues[0].items, [id]);
+        assert!(app.queues[1].items.is_empty());
+
+        app.move_to_queue(id, 0);
+        assert_eq!(app.queues[0].items, [id]);
+
+        app.move_to_queue(id, 1);
+        assert!(app.queues[0].items.is_empty());
+        assert_eq!(app.queues[1].items, [id]);
+    }
+
+    #[test]
+    fn queue_finished_suppresses_complete_window() {
+        let mut app = app_with_queues();
+        app.settings.show_complete = true;
+        let url1 = url::Url::parse("http://127.0.0.1:9/a.bin").unwrap();
+        let url2 = url::Url::parse("http://127.0.0.1:9/b.bin").unwrap();
+        let q_id = app.push_item(
+            url1,
+            PathBuf::from("a.bin"),
+            Category::General,
+            String::new(),
+            None,
+            None,
+            Default::default(),
+            "test",
+        );
+        let d_id = app.push_item(
+            url2,
+            PathBuf::from("b.bin"),
+            Category::General,
+            String::new(),
+            None,
+            None,
+            Default::default(),
+            "test",
+        );
+        // Simulate q_id finishing while its queue was running, and d_id finishing normally.
+        app.queue_finished.insert(q_id);
+        app.close_finished(q_id, None);
+        assert!(app.complete.is_empty());
+
+        app.close_finished(d_id, None);
+        assert_eq!(app.complete.len(), 1);
+        assert_eq!(app.complete[0].id, d_id);
     }
 }
 

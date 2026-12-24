@@ -2569,9 +2569,133 @@ pub fn readonly_field(
     ltr: bool,
     id: impl std::hash::Hash + std::fmt::Debug,
 ) -> Response {
+    use egui::text::{CCursor, CCursorRange};
+    use egui::text_edit::TextEditState;
     // `fill`: the surface it sits on (kept for its callers; the read-only look has its own).
     let _ = fill;
-    readonly_with_icon(ui, rc, value, ltr, id, None)
+    field_frame(ui.painter(), rc, FieldLook::ReadOnly);
+    let base = baseline_in(rc.top(), rc.height());
+    let inner = Rect::from_min_max(
+        pos2(rc.left() + 5.0, base - 10.0),
+        pos2(rc.right() - 5.0, base + 3.0),
+    );
+    let edit_id = widget_id(ui, ("readonly", id));
+    let frame = ui.interact(rc, edit_id.with("frame"), pointer_only());
+    let frame_right = frame.interact_pointer_pos().is_some();
+    if frame.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    if frame.clicked() {
+        ui.memory_mut(|m| m.request_focus(edit_id));
+    }
+    if frame.secondary_clicked()
+        && let Some(p) = frame.interact_pointer_pos()
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(edit_id.with("copy-menu"), p));
+    }
+
+    let before = selection_now(ui.ctx(), edit_id);
+    let align = if ltr { egui::Align::LEFT } else { start_align() };
+    let mut buf: &str = value;
+    let te = egui::TextEdit::singleline(&mut buf)
+        .id(edit_id)
+        .align(egui::Align2([align, egui::Align::TOP]))
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .font(tahoma())
+        .text_color(LIGHT_TEXT())
+        .return_key(None)
+        .desired_width(inner.width());
+    let resp = ui.put(inner, |ui: &mut Ui| {
+        ui.visuals_mut().text_cursor.stroke.color = LIGHT_TEXT();
+        without_alt_text(ui, |ui| ui.add(te))
+    });
+    keep_selection_on_right_click(&resp, frame_right, before);
+    pass_focus_on(ui, &resp, true);
+    name_from_caption(&resp);
+    if resp.gained_focus() && !ui.input(|i| i.pointer.any_down()) {
+        select_all_text(ui.ctx(), edit_id, value);
+    }
+    edit_focus_line(ui, &resp, rc);
+
+    let ctx = resp.ctx.clone();
+    let n = value.chars().count();
+    let (a, b) = TextEditState::load(&ctx, edit_id)
+        .and_then(|s| s.cursor.char_range())
+        .map(|r| {
+            let (x, y) = (r.primary.index.0.min(n), r.secondary.index.0.min(n));
+            (x.min(y), x.max(y))
+        })
+        .unwrap_or((n, n));
+    if resp.has_focus()
+        && a == b
+        && !value.is_empty()
+        && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+    {
+        crate::copy_text(&ctx, value.to_owned());
+    }
+    let key = edit_id.with("copy-menu");
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        ctx.data_mut(|d| d.insert_temp(key, p));
+    }
+    if resp.has_focus() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
+    {
+        ctx.data_mut(|d| d.insert_temp(key, rc.left_bottom()));
+    }
+    if let Some(at) = ctx.data(|d| d.get_temp::<Pos2>(key)) {
+        #[derive(Clone, Copy)]
+        enum Action {
+            Copy,
+            SelectAll,
+        }
+        let entries = [
+            crate::chrome::MenuEntry::Item("&Copy", Action::Copy, !value.is_empty(), false),
+            crate::chrome::MenuEntry::Sep,
+            crate::chrome::MenuEntry::Item("Select &All", Action::SelectAll, !value.is_empty(), false),
+        ];
+        match crate::chrome::popup(
+            &ctx,
+            crate::chrome::MenuKind::Context,
+            &format!("copy-{edit_id:?}"),
+            at,
+            &entries,
+            &|_| None,
+        ) {
+            crate::chrome::PopupResult::Open | crate::chrome::PopupResult::Neighbor(_) => {}
+            crate::chrome::PopupResult::Chosen(Action::Copy) => {
+                let text = if a < b {
+                    value.chars().skip(a).take(b - a).collect()
+                } else {
+                    value.to_owned()
+                };
+                crate::copy_text(&ctx, text);
+                ctx.data_mut(|d| d.remove::<Pos2>(key));
+            }
+            crate::chrome::PopupResult::Chosen(Action::SelectAll) => {
+                let mut state = TextEditState::load(&ctx, edit_id).unwrap_or_default();
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(n))));
+                state.store(&ctx, edit_id);
+                ctx.memory_mut(|m| m.request_focus(edit_id));
+                ctx.data_mut(|d| d.remove::<Pos2>(key));
+            }
+            crate::chrome::PopupResult::Dismissed => ctx.data_mut(|d| d.remove::<Pos2>(key)),
+        }
+    }
+
+    let p = ui.painter();
+    let text_w = p
+        .layout_no_wrap(value.to_owned(), tahoma(), LIGHT_TEXT())
+        .size()
+        .x;
+    if text_w > inner.width() {
+        resp.on_hover_text(value)
+    } else {
+        resp
+    }
 }
 
 /// [`readonly_field`] holding a file name, after its type's icon (the shared file icons).
